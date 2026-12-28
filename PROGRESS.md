@@ -75,6 +75,18 @@
   - `npm test`: **41 passing, 0 failing** (`VexiVault.test.ts`: 8/8, `VexiVault.invariants.test.ts`: 5/5, `VexiVault.gas.test.ts`: 1/1, `identity-pin.test.ts`: 5/5, `vaultService.integration.test.ts`: 5/5, `ussd-sms.test.ts`: 6/6, `production-architecture.test.ts`: 11/11).
 - [ ] **BSC Testnet Live Deployment:** Still pending `tBNB` faucet funding for `0x5E110b5B8a2f4ae0490755Ba95054A2c6c23208b` (`0.0 tBNB` verified 2026-12-28; see `BLOCKERS.md`).
 
+## Red-Team Security Audit & Threat Model (Completed 2026-12-28)
+- [x] **Threat Model & Secret Rotation Runbook (`docs/THREAT_MODEL.md`):** Documented all 5 protected assets, all 7 threat actors (SIM-swapper, malicious DB insider, compromised relayer key, network observer, phone enumerator, spammer, rogue merchant) with honest residual risk, empirical `scrypt` cost (`132.75 ms/guess`), git-history secret scan (`0` secrets), supply-chain audit (`0` prod vulnerabilities; 21 dev-only Hardhat v2 advisories), and versioned pepper/relayer/webhook rotation procedures.
+- [x] **Fixed 5 HIGH Findings (Verified Failing Before -> Passing After in `test/redteam.test.ts`):**
+  - **RT-1:** Blocked zero-width prompt-injection bypasses (`\u200B`), BiDi override spoofing (`\u202E`), and oversized SMS payloads (`MAX_SMS_LENGTH = 500`) in `server/sms.ts`.
+  - **RT-2:** Fixed `timingSafeMatch` length timing leak in `server/app.ts` using constant-time SHA-256 comparison.
+  - **RT-3:** Added atomic `claimSmsDedup` (`BEGIN IMMEDIATE`) in `server/db.ts` & `server/sms.ts` to eliminate concurrent duplicate SMS webhook races.
+  - **RT-4:** Hardened PIN hashing in `server/pin.ts` to `scrypt(N=32768, r=8, p=1)` (~133 ms/guess) with constant-time dummy scrypt on malformed PINs.
+  - **RT-5:** Added AES-256-GCM at-rest encryption for `phone_e164` and `target_phone_e164` in `server/db.ts` (wired in `server/index.ts`), verified raw SQLite files contain zero plaintext phone numbers.
+- [x] **Test Results:**
+  - `npm run typecheck`: **0 errors**
+  - `npm test`: **47 passing, 0 failing** (including **6/6** in `test/redteam.test.ts`).
+
 ## Next Prompt Starting Point
-1. If `0x5E110b5B8a2f4ae0490755Ba95054A2c6c23208b` has been funded with `tBNB`, run `npm run deploy:bscTestnet`, then `npm run verify:bscTestnet`, update `VEXI_VAULT_ADDRESS` in `.env`, and run live deposit, transfer, over-cap silent-zero transfer, and freeze txs on BSC Testnet (saving tx hashes and BscScan privacy observations).
+1. If `0x5E110b5B8a2f4ae0490755Ba95054A2c6c23208b` has been funded with `tBNB`, run `npm run deploy:bscTestnet`, then `npm run verify:bscTestnet`, update `VEXI_VAULT_ADDRESS` in `.env`, and run live deposit, transfer, over-cap silent-zero transfer, and freeze txs on BSC Testnet.
 2. Otherwise proceed with the next queued prompt (no UI until explicitly requested).
