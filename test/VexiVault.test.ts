@@ -224,6 +224,10 @@ describe("VexiVault (Zama FHEVM Mock)", function () {
     expect(await decryptBalance(ALICE, outsider)).to.equal(42_000_000n);
 
     await (await vault.connect(owner).transferOwnership(linkedUser.address)).wait();
+    expect(await vault.pendingOwner()).to.equal(linkedUser.address);
+    expect(await vault.owner()).to.equal(owner.address);
+    await (await vault.connect(linkedUser).acceptOwnership()).wait();
     expect(await vault.owner()).to.equal(linkedUser.address);
+    expect(await vault.pendingOwner()).to.equal(ethers.ZeroAddress);
   });
 });
