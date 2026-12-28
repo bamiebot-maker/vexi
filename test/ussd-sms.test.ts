@@ -338,5 +338,31 @@ describe("Vexi HTTP Webhooks (/api/ussd & /api/sms) E2E on Local FHEVM Mock", fu
     });
     expect(unknownSms.status).to.equal(200);
     expect(unknownSms.json.reply).to.include("No Vexi account found");
+
+    // Self-transfer over SMS rejected immediately before asking for PIN
+    const selfSms = await postSms({
+      from: "+2348031112222",
+      text: "Send 10 to 08031112222",
+      id: "SMS-SELF",
+    });
+    expect(selfSms.json.reply).to.include("Cannot send funds to your own phone number");
+
+    // USSD duplicate final delivery returns cached END response without re-running chain tx
+    const sid = "AT-USSD-DEDUP";
+    const first = await postUssd({ sessionId: sid, phoneNumber: "+2348031112222", text: "2*4321" });
+    const replay = await postUssd({ sessionId: sid, phoneNumber: "+2348031112222", text: "2*4321" });
+    expect(replay.text).to.equal(first.text);
+    expect(replay.text).to.include("END Balance: 200.00 cUSDT");
+
+    // Production mode fails closed when VEXI_WEBHOOK_SECRET is missing
+    const prevNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    try {
+      expect(() =>
+        createVexiApp({ store, service, pepper: TEST_PEPPER, webhookSecret: "" })
+      ).to.throw("VEXI_WEBHOOK_SECRET is required");
+    } finally {
+      process.env.NODE_ENV = prevNodeEnv;
+    }
   });
 });

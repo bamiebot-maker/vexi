@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import express, { type Express, type NextFunction, type Request, type Response } from "express";
 import { VexiStore } from "./db";
+import { normalizePhoneNumber } from "./identity";
 import { VexiVaultService } from "./vaultService";
 import { UssdHandler } from "./ussd";
 import { SmsAgent, type LlmFallbackParser } from "./sms";
@@ -10,6 +11,7 @@ export interface VexiAppOptions {
   service: VexiVaultService;
   pepper?: string;
   webhookSecret?: string;
+  allowUnauthenticatedWebhooks?: boolean;
   rateLimitMax?: number;
   rateLimitWindowMs?: number;
   now?: () => number;
@@ -30,6 +32,13 @@ export function createVexiApp(opts: VexiAppOptions): Express {
 
   const now = opts.now ?? (() => Date.now());
   const webhookSecret = (opts.webhookSecret ?? process.env.VEXI_WEBHOOK_SECRET ?? "").trim();
+  if (
+    process.env.NODE_ENV === "production" &&
+    !webhookSecret &&
+    !opts.allowUnauthenticatedWebhooks
+  ) {
+    throw new Error("VEXI_WEBHOOK_SECRET is required when NODE_ENV=production.");
+  }
   const rateLimitMax = opts.rateLimitMax ?? 20;
   const rateLimitWindowMs = opts.rateLimitWindowMs ?? 60_000;
   const phoneBuckets = new Map<string, number[]>();
@@ -55,7 +64,12 @@ export function createVexiApp(opts: VexiAppOptions): Express {
   }
 
   function checkPhoneRateLimit(rawPhone: string): boolean {
-    const key = (rawPhone || "unknown").trim();
+    let key = (rawPhone || "unknown").trim();
+    try {
+      key = normalizePhoneNumber(rawPhone);
+    } catch {
+      // Keep raw key for malformed numbers so floods are still throttled.
+    }
     const nowMs = now();
     const cutoff = nowMs - rateLimitWindowMs;
     const recent = (phoneBuckets.get(key) || []).filter((t) => t > cutoff);

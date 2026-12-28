@@ -286,6 +286,9 @@ export class SmsAgent {
       } catch (err) {
         return this.formatUserError(err);
       }
+      if (recipient.phoneHash === phoneHash) {
+        return "Cannot send funds to your own phone number.";
+      }
 
       const toLabel = recipient.resolvedViaAlias
         ? `${recipient.resolvedViaAlias} (${recipient.phoneE164})`

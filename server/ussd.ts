@@ -100,6 +100,11 @@ export class UssdHandler {
     const sessionKey = `ussd:${sessionId}`;
     const existing = this.store.getSession(sessionKey);
 
+    if (existing && existing.state === "completed" && existing.expiresAtMs >= nowMs) {
+      const cached = JSON.parse(existing.payloadJson) as { reply: string };
+      return cached.reply;
+    }
+
     if (existing && existing.expiresAtMs < nowMs) {
       this.store.deleteSession(sessionKey);
       return "END Session expired. Please dial again.";
@@ -204,8 +209,9 @@ export class UssdHandler {
       idempotencyKey: `ussd-send:${sessionId}`,
     });
 
-    this.store.deleteSession(`ussd:${sessionId}`);
-    return `END Sent ${formatUsdt(amountUnits)} cUSDT to ${label}.\nRef: ${res.txHash.slice(0, 10)}`;
+    const reply = `END Sent ${formatUsdt(amountUnits)} cUSDT to ${label}.\nRef: ${res.txHash.slice(0, 10)}`;
+    this.completeSession(sessionId, phoneHash, reply);
+    return reply;
   }
 
   private async handleBalance(
@@ -218,9 +224,20 @@ export class UssdHandler {
     }
     const pin = steps[1];
     const bal = await this.service.checkBalance({ phone: phoneNumber, pin });
-    this.store.deleteSession(`ussd:${sessionId}`);
     const status = bal.frozen ? "LOCKED" : "Active";
-    return `END Balance: ${formatUsdt(bal.balanceUnits)} cUSDT\nVault status: ${status}`;
+    const reply = `END Balance: ${formatUsdt(bal.balanceUnits)} cUSDT\nVault status: ${status}`;
+    this.completeSession(sessionId, computePhoneHash(phoneNumber, this.pepper).phoneHash, reply);
+    return reply;
+  }
+
+  private completeSession(sessionId: string, phoneHash: string, reply: string): void {
+    this.store.saveSession({
+      sessionId: `ussd:${sessionId}`,
+      phoneHash,
+      state: "completed",
+      payloadJson: JSON.stringify({ reply }),
+      expiresAtMs: this.now() + 5 * 60 * 1000,
+    });
   }
 
   private async handleSetCap(

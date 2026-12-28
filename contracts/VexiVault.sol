@@ -78,6 +78,20 @@ contract VexiVault is VexiZamaConfig {
         emit VaultOwnerLinked(phoneHash, vaultOwner);
     }
 
+    // Re-grants ACL to the current operator after an operator key rotation.
+    function syncOperatorAcl(bytes32 phoneHash) external onlyOperator {
+        if (phoneHash == bytes32(0)) revert InvalidPhoneHash();
+        if (FHE.isInitialized(_balances[phoneHash])) {
+            _grantAcl(phoneHash, _balances[phoneHash]);
+        }
+        if (FHE.isInitialized(_dailyCap[phoneHash])) {
+            _grantAcl(phoneHash, _dailyCap[phoneHash]);
+        }
+        if (FHE.isInitialized(_dailySpent[phoneHash])) {
+            _grantAcl(phoneHash, _dailySpent[phoneHash]);
+        }
+    }
+
     function depositConfidential(
         bytes32 phoneHash,
         externalEuint64 encAmount,
@@ -88,7 +102,14 @@ contract VexiVault is VexiZamaConfig {
 
         euint64 amount = FHE.fromExternal(encAmount, inputProof);
         euint64 current = _balances[phoneHash];
-        euint64 next = FHE.isInitialized(current) ? FHE.add(current, amount) : amount;
+        euint64 next;
+        if (FHE.isInitialized(current)) {
+            euint64 sum = FHE.add(current, amount);
+            ebool noOverflow = FHE.ge(sum, current);
+            next = FHE.select(noOverflow, sum, current);
+        } else {
+            next = amount;
+        }
 
         _balances[phoneHash] = next;
         _grantAcl(phoneHash, next);
@@ -153,10 +174,14 @@ contract VexiVault is VexiZamaConfig {
             ok = FHE.and(ok, FHE.and(noOverflow, withinCap));
         }
 
+        euint64 toBal = FHE.isInitialized(_balances[toHash]) ? _balances[toHash] : zero;
+        euint64 candidateToBal = FHE.add(toBal, amount);
+        ebool noToOverflow = FHE.ge(candidateToBal, toBal);
+        ok = FHE.and(ok, noToOverflow);
+
         euint64 actual = FHE.select(ok, amount, zero);
 
         euint64 nextFromBal = FHE.sub(fromBal, actual);
-        euint64 toBal = FHE.isInitialized(_balances[toHash]) ? _balances[toHash] : zero;
         euint64 nextToBal = FHE.add(toBal, actual);
         euint64 nextSpent = FHE.add(spentToday, actual);
 

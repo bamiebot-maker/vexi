@@ -216,9 +216,12 @@ describe("VexiVault (Zama FHEVM Mock)", function () {
     expect(await decryptBalance(CAROL)).to.equal(0n);
     expect(await decryptBalance(BOB)).to.equal(0n);
 
-    // Owner can rotate operator cleanly
+    // Owner can rotate operator cleanly and new operator can re-sync ACL to decrypt existing vaults
+    await deposit(ALICE, 42_000_000n);
     await (await vault.connect(owner).setOperator(outsider.address)).wait();
     expect(await vault.operator()).to.equal(outsider.address);
+    await (await vault.connect(outsider).syncOperatorAcl(ALICE)).wait();
+    expect(await decryptBalance(ALICE, outsider)).to.equal(42_000_000n);
 
     await (await vault.connect(owner).transferOwnership(linkedUser.address)).wait();
     expect(await vault.owner()).to.equal(linkedUser.address);
