@@ -71,3 +71,20 @@ We explicitly document this in our README and pitch so we never falsely claim "t
 - Separate `owner` (cold multisig admin who can rotate `operator` or pause) from `operator` (hot relayer key that only holds small tBNB gas funds).
 - Keep the `operator` private key exclusively in server secrets (`.env` locally, HSM/KMS in production), never in client code or Git.
 - Rate-limit USSD/SMS endpoints and require `scrypt` PIN verification + lockout after 3 failed PIN attempts before the relayer signs any transaction.
+
+---
+
+## 6. SMS PIN Authentication Model (2-Step Challenge-Response Tradeoff)
+
+**The dilemma:** Plain SMS is unencrypted over SS7/GSM and stays visible in the user's Sent Messages inbox on the handset. Putting the PIN inline (`"Send 25 to Mama 4321"`) leaks the PIN alongside the command and lets an ambiguous or LLM-parsed intent execute without the user ever verifying the parsed recipient and amount.
+
+**Our decision: 2-Step Ephemeral Challenge-Response**
+1. User sends a plain command: `"Send 25 to Mama for rent"` (or `"Balance"`, `"Cap 100"`, `"Lock"`, `"Unlock"`).
+2. Vexi parses the intent (deterministic parser first; optional LLM fallback strictly validated by Zod), resolves aliases, stores a **2-minute pending challenge** in SQLite (`sessions` — storing only `{ kind, to, amountUnits }`, **never** a PIN), and replies with a plain confirmation prompt:
+   - `"Confirm: Send 25.00 cUSDT to Mama (+234809...)? Reply with your 4-digit PIN within 2 min, or reply CANCEL."`
+3. User replies with only their 4-digit PIN (`"4321"`). Vexi validates the PIN against the `scrypt` hash, deletes the pending challenge immediately, executes on-chain, and replies with a short receipt.
+
+**Why this is the safest practical tradeoff for plain SMS:**
+- **Prompt-injection immune:** Even if hostile text is injected into an SMS, the LLM can only output a Zod-validated intent (`send | balance | cap | lock | unlock`) which ALWAYS requires a separate human PIN reply after seeing the exact parsed recipient & amount.
+- **Zero PIN persistence:** PINs are never stored in `sessions`, never echoed back in SMS/USSD replies, and never written to server logs.
+- **Honest limitation:** SMS itself is still cleartext on the telecom radio/SS7 layer and visible in the phone's Sent folder until deleted. Users should delete PIN SMS replies on shared phones, and `VexiVault.sol`'s on-chain daily cap + `LOCK` kill-switch cap worst-case exposure.

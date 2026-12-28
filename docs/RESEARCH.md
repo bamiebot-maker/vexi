@@ -68,3 +68,18 @@ BSC Testnet (`bsc_testnet`, Chain ID `97`) is officially live in `zama-ai/protoc
    - Track plaintext `uint64 currentDay = uint64(block.timestamp / 1 days)`.
    - If `lastSpendDay[fromHash] < currentDay`, treat `spentToday` as `FHE.asEuint64(0)` and update `lastSpendDay[fromHash] = currentDay`.
    - Trade-off documented in `DESIGN_NOTES.md`: the UTC day index of the last transfer is public (already inferable from block timestamps anyway), while the spent amount and cap remain fully encrypted.
+
+---
+
+## 5. Africa's Talking USSD & SMS Webhook Specifications (Verified 2026-12-28)
+
+### USSD Callback (`POST /api/ussd`)
+- **Encoding:** `application/x-www-form-urlencoded` (Express `express.urlencoded({ extended: false })`).
+- **Fields:** `sessionId`, `serviceCode`, `phoneNumber` (E.164), `text` (`*`-delimited cumulative input history: `""` on initial dial, then `"1"`, `"1*Mama"`, `"1*Mama*25"`, etc.), optional `networkCode`.
+- **Response:** `Content-Type: text/plain`, body MUST start with `CON ` (keep session open) or `END ` (close session).
+- **Timeouts & Limits:** Telco gateways abort individual USSD hops after ~5–10s and expire idle sessions after ~60–180s. Because BSC Testnet FHE transactions take ~3–6s, Vexi keeps all menu navigation steps instantaneous (<10ms) and only submits the on-chain tx on the final PIN confirmation hop.
+
+### Incoming SMS Callback (`POST /api/sms`)
+- **Encoding:** `application/x-www-form-urlencoded` (we also accept `application/json` for direct API callers/tests).
+- **Fields:** `from` (sender E.164), `to` (or `recipient`), `text` (or `message`), `id` (unique gateway message ID — used for duplicate-delivery deduplication), `date`, optional `linkId`.
+- **Webhook Authenticity (Important Gap):** Africa's Talking does **not** attach an HMAC signature header on standard USSD/SMS webhooks. Standard mitigation is configuring an unguessable callback token (`?token=<VEXI_WEBHOOK_SECRET>` or `x-vexi-webhook-secret` header) validated in constant time, combined with strict payload validation and per-phone rate limiting.
