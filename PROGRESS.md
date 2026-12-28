@@ -1,34 +1,29 @@
 # Vexi — Build Progress
 
 ## Status Overview
-- [x] **Step 1 — Research (`docs/RESEARCH.md`):** Verified Zama FHEVM live on **BNB Smart Chain Testnet (Chain ID 97)** via `zama-ai/protocol-registry/main/testnet.md`. Confirmed shared testnet relayer (`https://relayer.testnet.zama.org`) requires no API key, `@zama-fhe/sdk@3.10.0` exports `bscTestnet`, and fixed the `ZamaEthereumConfig` Chain ID 97 gap via `contracts/VexiZamaConfig.sol`.
-- [x] **Step 2 — Critical Design Review (`docs/DESIGN_NOTES.md`):** Documented 256-bit pepper secrecy, on-chain vs off-chain guarantees, public on-chain metadata visibility, relayer-assisted decryption custody vs optional `linkOwner` self-custody, and `owner`/`operator` separation.
-- [x] **Phase 1 — Smart Contract (`contracts/`):** Implemented `VexiZamaConfig.sol`, `VexiVault.sol`, `scripts/deploy.ts`, and `test/VexiVault.test.ts` (**8/8 passing** in local FHEVM mock).
-- [x] **Phase 2 — Core Backend & Zama Relayer (`server/`):**
-  - `server/identity.ts`: Nigerian (`080`/`081`/`070`/`090`/`091`, `234...`, `+234...`) & E.164 normalization with `InvalidPhoneError` and salted `keccak256(pepper || phone)` using `VEXI_PHONE_PEPPER`.
-  - `server/pin.ts`: `scrypt` per-user random salt PIN hashing, `crypto.timingSafeEqual` verification, 3-strike 15-minute lockout.
-  - `server/db.ts`: SQLite persistence (`node:sqlite`, Postgres-compatible schema) for users, per-user aliases, eldercare whitelist, USSD sessions, and tx-hash audit log (**zero plaintext balances or amounts persisted**).
-  - `server/zamaRelayer.ts`: Production `ZamaBscRelayer` wired to `@zama-fhe/sdk@3.10.0` (`bscTestnet`, `node()`, `createConfig({ chains: [bscTestnet], signer, relayers })`, `sdk.encrypt`, `sdk.decryption.decryptValues`) + clean `VaultRelayer` interface.
-  - `server/vaultService.ts`: Full `registerUser`, `deposit`, `send`, `checkBalance`, `setDailyCap`, `lockVault`, `unlockVault`, `setAlias`, `resolveRecipient`, and eldercare whitelist (`setWhitelistMode`, `addTrustedContact`, `removeTrustedContact`) with PIN auth, freeze guard, rate limiter, idempotency replay guard, and per-vault async concurrency mutex.
-- [ ] **BSC Testnet Live Deployment:** **Pending** — checked `0x5E110b5B8a2f4ae0490755Ba95054A2c6c23208b` live on `bsc-testnet-dataseed.bnbchain.org` (`0.0 tBNB`). See `BLOCKERS.md`.
+- [x] **Step 1 — Research (`docs/RESEARCH.md`):** Verified Zama FHEVM live on **BNB Smart Chain Testnet (Chain ID 97)** (`zama-ai/protocol-registry/main/testnet.md`), `@zama-fhe/sdk@3.10.0`, and Africa's Talking USSD (`CON`/`END`, `*`-chained `text`, 5–10s hop timeout) + SMS webhook specs (no native HMAC header; secret callback token + rate-limiting mitigation).
+- [x] **Step 2 — Critical Design Review (`docs/DESIGN_NOTES.md`):** Documented 256-bit pepper secrecy, on-chain vs off-chain guarantees, public on-chain metadata visibility, relayer-assisted decryption custody vs `linkOwner` self-custody, `owner`/`operator` separation, and 2-step SMS PIN challenge-response tradeoff.
+- [x] **Phase 1 — Smart Contract (`contracts/`):** `VexiZamaConfig.sol` (Chain ID 97 + local 31337), `VexiVault.sol`, `scripts/deploy.ts`, and `test/VexiVault.test.ts` (**8/8 passing**).
+- [x] **Phase 2 — Core Backend & Zama Relayer (`server/`):** `identity.ts`, `pin.ts`, `db.ts` (`node:sqlite`, zero plaintext balances), `zamaRelayer.ts` (`@zama-fhe/sdk@3.10.0`), `vaultService.ts` (PIN, freeze, rate limit, idempotency, per-vault lock, eldercare whitelist), and tests (**10/10 passing**).
+- [x] **Phase 3 — USSD, SMS AI Agent & HTTP Webhook API (`server/`):**
+  - `server/ussd.ts`: Full Africa's Talking `CON`/`END` state machine (`1. Send`, `2. Check Balance`, `3. Set Daily Cap`, `4. Lock / Unlock`), `*`-chain parser with `0` Back / `00` Cancel, mandatory confirmation screen before send, session TTL expiry, zero PIN echo/storage/logging.
+  - `server/sms.ts`: Deterministic-first SMS parser (`Send`, `Balance`, `Cap`, `Lock`, `Unlock`, `Cancel`, 4-digit PIN reply) with strict Zod schema, prompt-injection rejection, optional LLM fallback guarded by the same Zod schema (cannot forge `pin_reply`), 2-step 2-minute PIN challenge-response, and `id`-based duplicate webhook deduplication.
+  - `server/app.ts` & `server/index.ts`: Express HTTP API (`GET /api/health`, `POST /api/ussd`, `POST /api/sms`) with constant-time `VEXI_WEBHOOK_SECRET` verification (`?token=` or `x-vexi-webhook-secret`) and per-phone rate limiting.
+  - `test/ussd-sms.test.ts`: **6/6 passing** (full HTTP E2E USSD & SMS flows on real Express + `VexiVault.sol` FHEVM mock, Back/Cancel, session expiry, prompt injection, LLM pin-forgery block, duplicate webhook dedup, webhook auth `401`, unknown sender).
+- [ ] **BSC Testnet Live Deployment:** **Pending** `tBNB` faucet funding for `0x5E110b5B8a2f4ae0490755Ba95054A2c6c23208b` (`0.0 tBNB` as of last check; see `BLOCKERS.md`).
 
-## Test Results (Phase 1 + Phase 2)
-- `npx tsc --noEmit`: **0 errors** across `hardhat.config.ts`, `scripts/`, `server/`, `test/`.
-- `npm test` (`hardhat test`): **18 passing, 0 failing (`13s`)**:
-  - `test/VexiVault.test.ts` — **8/8 passing** (deposits, pre-creation transfer, silent-zero insufficient balance, encrypted daily cap + UTC-day reset, clear cap, freeze/unfreeze, ACL + `linkOwner`, access control & edge cases).
-  - `test/identity-pin.test.ts` — **5/5 passing** (Nigerian & E.164 normalization, malformed phone rejection, salted `phoneHash` & pepper validation, `scrypt` PIN hashing & constant-time verify, SQLite case-insensitive alias resolution).
-  - `test/vaultService.integration.test.ts` — **5/5 passing** against real `VexiVault.sol` in local FHEVM mock (full register→deposit→alias→send→decrypt→zero-plaintext-DB flow, 3-strike PIN lockout & recovery, locked vault + silent over-cap, eldercare whitelist + unknown alias + malformed phone, idempotency replay + concurrent same-vault send serialization).
+## Test Results (Phases 1–3)
+- `npm run typecheck` (`tsc --noEmit`): **0 errors**
+- `npm test` (`hardhat test`): **24 passing, 0 failing (`9s`)**
+  - `test/VexiVault.test.ts`: **8/8**
+  - `test/identity-pin.test.ts`: **5/5**
+  - `test/vaultService.integration.test.ts`: **5/5**
+  - `test/ussd-sms.test.ts`: **6/6**
 
 ## Deployed Addresses & Live Testnet Tx Hashes
 - **BSC Testnet (`chainId: 97`):** _Pending `tBNB` faucet funding for `0x5E110b5B8a2f4ae0490755Ba95054A2c6c23208b`._
 
-## Deviations / Engineering Notes
-- Used Node's built-in `node:sqlite` (`DatabaseSync`) instead of `better-sqlite3` to avoid native C++ build friction on Windows while keeping standard SQL tables ready for Postgres.
-- In `@zama-fhe/sdk@3.10.0`, `createConfig` from `@zama-fhe/sdk/ethers` takes `{ chains, signer, relayers }` directly (passing both `provider` and `signer` is disallowed by `ZamaConfigEthers`).
-
-## What Prompt 3 Should Start With
-1. Re-check `0x5E110b5B8a2f4ae0490755Ba95054A2c6c23208b` on BSC Testnet — if funded with `tBNB`, run `npm run deploy:bscTestnet`, record `VEXI_VAULT_ADDRESS`, verify on `testnet.bscscan.com`, and run one live end-to-end encrypted transfer confirming zero plaintext phone/amount on BscScan.
-2. Build **Phase 3 (USSD + Plain-SMS AI Agent & HTTP API in `server/`)**:
-   - `server/ussd.ts`: Real Africa's Talking `POST /api/ussd` `CON`/`END` multi-step session state machine (`*384*8394#`: Send cUSDT, Check Balance, Set Daily Cap, Lock/Unlock Vault, Save Alias).
-   - `server/sms.ts`: Plain-language SMS intent parser (`"Send 25 to Mama"`, `"Balance"`, `"Cap 50"`, `"LOCK"`) with strict Zod schema validation, deterministic offline parser, and optional LLM mode.
-   - `server/app.ts` / `server/index.ts`: Express HTTP server wiring `/api/ussd`, `/api/sms`, `/api/health`, `/api/vault/*` (still NO UI!) + full HTTP integration & negative security tests.
+## What Prompt 4 Should Start With
+1. Once `0x5E110b5B8a2f4ae0490755Ba95054A2c6c23208b` is funded with `tBNB`, run `npm run deploy:bscTestnet`, save `VEXI_VAULT_ADDRESS` in `.env`, verify source on `testnet.bscscan.com`, and execute 1 live USSD send + 1 live SMS send on BSC Testnet (recording tx hashes and confirming zero plaintext phone/amount on BscScan).
+2. Run a full backend/contract pre-merge security review and write the practical `README.md`.
+3. Coordinate UI design with the user before starting Phase 4 (dual-screen Feature-Phone USSD/SMS Dialer vs Public BscScan Snooper View).
