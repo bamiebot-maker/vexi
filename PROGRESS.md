@@ -96,7 +96,12 @@
   - `npm run lint` (`tsc --noEmit`): **0 errors**
   - `npm test`: **51 passing, 0 failing** (including **4/4** in `test/ops-failure-injection.test.ts`).
 
-## Next Prompt Starting Point
-1. If `0x5E110b5B8a2f4ae0490755Ba95054A2c6c23208b` has been funded with `tBNB`, run `npm run deploy:bscTestnet`, then `npm run verify:bscTestnet`, update `VEXI_VAULT_ADDRESS` in `.env`, and run live BSC Testnet E2E transactions.
-2. On a machine with Docker installed, run `docker compose up -d --build` and verify `GET /api/health` and `GET /api/ready`.
-3. Backend is production-ready; coordinate Phase 4 UI design when requested.
+## Final Backend Freeze & Hackathon Readiness (Completed 2026-12-28)
+- [x] **Hackathon Research & Mapping (`docs/HACKATHON.md`):** Researched BNB Chain Privacy Hackathon (HackQuest, Dec 15, 2026 – Jan 15, 2027, \$65k pool), Zama Track (\$10k cUSDT, Season 6), and AnomaPay Track (\$10k); mapped Vexi honestly against every criterion.
+- [x] **Scripted E2E Proof (`scripts/demo-e2e.ts`, `test/demo-e2e.runner.ts`, `npm run demo:e2e`):** Runs real contract + real HTTP webhook proof (receive before signup, async USSD send, SMS send, balance check, over-cap silent zero-transfer, SIM-swap containment via `LOCK`, and public explorer observer view showing zero phone numbers/amounts). Automatically detects funded BSC Testnet vs. local FHEVM mock.
+- [x] **Documentation & Submission Package (`README.md`, `docs/SUBMISSION.md`, `docs/FINAL_REPORT_v2.md`):** Spec-vs-reality audited README with Mermaid architecture & honest privacy/trust table, complete HackQuest submission text + 2:30 video script + Judge Q&A sheet, consolidated findings across all audits, and Phase 4 Dual-Screen Live Demo UI brief.
+- [x] **Final Verification & Release Tag (`v1.0.0-backend`):** `npm run demo:e2e`, `npm run lint` (`0` errors), `npm test` (**52/52 passing**), `npm audit --omit=dev` (`0` prod vulnerabilities), repo sweep (`0` leftovers/secrets).
+
+## Next Step (User Action / Phase 4 UI)
+1. Fund `0x5E110b5B8a2f4ae0490755Ba95054A2c6c23208b` with `~0.05 tBNB`, run `npm run deploy:bscTestnet` + `npm run verify:bscTestnet`, and re-run `npm run demo:e2e` for live BscScan tx hashes.
+2. Start Phase 4 UI in one message using Section 6 of `docs/FINAL_REPORT_v2.md`.
