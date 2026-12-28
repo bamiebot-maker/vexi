@@ -27,3 +27,8 @@
 1. Once `0x5E110b5B8a2f4ae0490755Ba95054A2c6c23208b` is funded with `tBNB`, run `npm run deploy:bscTestnet`, save `VEXI_VAULT_ADDRESS` in `.env`, verify source on `testnet.bscscan.com`, and execute 1 live USSD send + 1 live SMS send on BSC Testnet (recording tx hashes and confirming zero plaintext phone/amount on BscScan).
 2. Run a full backend/contract pre-merge security review and write the practical `README.md`.
 3. Coordinate UI design with the user before starting Phase 4 (dual-screen Feature-Phone USSD/SMS Dialer vs Public BscScan Snooper View).
+
+## Final Backend Audit & Hardening (Completed 2026-12-28)
+- Completed independent security audit (`docs/FINAL_REPORT.md`) — fixed 6 HIGH and 2 MEDIUM/LOW findings (`VexiVault.sol` uint64 overflow guards + `syncOperatorAcl`, `app.ts` production fail-closed webhook secret + E.164-normalized rate limits, `ussd.ts` completed-session replay cache, `sms.ts` early self-transfer block, `index.ts` `0.0.0.0` host bind).
+- Verified `npm run compile`, `npm run typecheck` (`0` errors), `npm test` (**24/24 passing**), and `npm audit --omit=dev` (**0 prod vulnerabilities**).
+- Added practical `README.md`. Ready for live BSC Testnet deploy once `tBNB` arrives, followed by Phase 4 UI design.
