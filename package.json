@@ -9,6 +9,8 @@
     "test": "hardhat test",
     "start:server": "tsx server/index.ts",
     "deploy:bscTestnet": "hardhat run scripts/deploy.ts --network bscTestnet",
+    "verify:bscTestnet": "hardhat run scripts/verify.ts --network bscTestnet",
+    "gas:report": "hardhat test test/VexiVault.gas.test.ts",
     "clean": "hardhat clean"
   },
   "dependencies": {

@@ -4,15 +4,24 @@ pragma solidity ^0.8.24;
 import {FHE, ebool, euint64, externalEuint64} from "@fhevm/solidity/lib/FHE.sol";
 import {VexiZamaConfig} from "./VexiZamaConfig.sol";
 
+// Immutable confidential vault for USSD/SMS cUSDT on Zama FHEVM.
+// Admin control is separated: `owner` (cold multisig) can pause, rotate `operator`,
+// set an on-chain operator daily tx circuit breaker, and emergency-freeze vaults.
 contract VexiVault is VexiZamaConfig {
     error Unauthorized();
     error ZeroAddress();
     error InvalidPhoneHash();
     error SelfTransfer();
     error VaultFrozen(bytes32 phoneHash);
+    error ContractPaused();
+    error OperatorDailyLimitExceeded();
 
     event OperatorUpdated(address indexed previousOperator, address indexed newOperator);
+    event OwnershipTransferStarted(address indexed previousOwner, address indexed newOwner);
     event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
+    event Paused(address indexed account);
+    event Unpaused(address indexed account);
+    event MaxOperatorTxsPerDayUpdated(uint32 previousMax, uint32 newMax);
     event Deposited(bytes32 indexed phoneHash);
     event Transferred(bytes32 indexed fromHash, bytes32 indexed toHash, uint64 day);
     event DailyCapUpdated(bytes32 indexed phoneHash, bool active);
@@ -20,7 +29,16 @@ contract VexiVault is VexiZamaConfig {
     event VaultOwnerLinked(bytes32 indexed phoneHash, address indexed vaultOwner);
 
     address public owner;
+
+    // Packed slot: pendingOwner (20B) + operatorTxDay (8B)
+    address public pendingOwner;
+    uint64 public operatorTxDay;
+
+    // Packed slot: operator (20B) + paused (1B) + maxOperatorTxsPerDay (4B) + operatorTxCountToday (4B)
     address public operator;
+    bool public paused;
+    uint32 public maxOperatorTxsPerDay;
+    uint32 public operatorTxCountToday;
 
     mapping(bytes32 => euint64) private _balances;
     mapping(bytes32 => euint64) private _dailyCap;
@@ -40,6 +58,11 @@ contract VexiVault is VexiZamaConfig {
         _;
     }
 
+    modifier whenNotPaused() {
+        if (paused) revert ContractPaused();
+        _;
+    }
+
     constructor(address initialOperator) {
         if (initialOperator == address(0)) revert ZeroAddress();
         owner = msg.sender;
@@ -55,12 +78,44 @@ contract VexiVault is VexiZamaConfig {
 
     function transferOwnership(address newOwner) external onlyOwner {
         if (newOwner == address(0)) revert ZeroAddress();
-        address prev = owner;
-        owner = newOwner;
-        emit OwnershipTransferred(prev, newOwner);
+        pendingOwner = newOwner;
+        emit OwnershipTransferStarted(owner, newOwner);
     }
 
-    function linkOwner(bytes32 phoneHash, address vaultOwner) external onlyOperator {
+    function acceptOwnership() external {
+        if (msg.sender != pendingOwner) revert Unauthorized();
+        address prev = owner;
+        owner = pendingOwner;
+        pendingOwner = address(0);
+        emit OwnershipTransferred(prev, owner);
+    }
+
+    function pause() external onlyOwner {
+        paused = true;
+        emit Paused(msg.sender);
+    }
+
+    function unpause() external onlyOwner {
+        paused = false;
+        emit Unpaused(msg.sender);
+    }
+
+    // Circuit breaker: bounds total value-moving txs a compromised hot operator can submit per UTC day.
+    // Set to 0 to disable the limit.
+    function setMaxOperatorTxsPerDay(uint32 newMax) external onlyOwner {
+        uint32 prev = maxOperatorTxsPerDay;
+        maxOperatorTxsPerDay = newMax;
+        emit MaxOperatorTxsPerDayUpdated(prev, newMax);
+    }
+
+    // Allows cold owner to freeze a vault even while the contract is paused.
+    function emergencyFreezeVault(bytes32 phoneHash, bool isFrozen) external onlyOwner {
+        if (phoneHash == bytes32(0)) revert InvalidPhoneHash();
+        frozen[phoneHash] = isFrozen;
+        emit VaultFreezeChanged(phoneHash, isFrozen);
+    }
+
+    function linkOwner(bytes32 phoneHash, address vaultOwner) external onlyOperator whenNotPaused {
         if (phoneHash == bytes32(0)) revert InvalidPhoneHash();
         if (vaultOwner == address(0)) revert ZeroAddress();
         vaultOwners[phoneHash] = vaultOwner;
@@ -78,7 +133,7 @@ contract VexiVault is VexiZamaConfig {
         emit VaultOwnerLinked(phoneHash, vaultOwner);
     }
 
-    // Re-grants ACL to the current operator after an operator key rotation.
+    // Re-grants ACL to the current operator after an operator key rotation (callable while paused).
     function syncOperatorAcl(bytes32 phoneHash) external onlyOperator {
         if (phoneHash == bytes32(0)) revert InvalidPhoneHash();
         if (FHE.isInitialized(_balances[phoneHash])) {
@@ -96,9 +151,10 @@ contract VexiVault is VexiZamaConfig {
         bytes32 phoneHash,
         externalEuint64 encAmount,
         bytes calldata inputProof
-    ) external onlyOperator {
+    ) external onlyOperator whenNotPaused {
         if (phoneHash == bytes32(0)) revert InvalidPhoneHash();
         if (frozen[phoneHash]) revert VaultFrozen(phoneHash);
+        _consumeOperatorTxQuota(uint64(block.timestamp / 1 days));
 
         euint64 amount = FHE.fromExternal(encAmount, inputProof);
         euint64 current = _balances[phoneHash];
@@ -121,7 +177,7 @@ contract VexiVault is VexiZamaConfig {
         bytes32 phoneHash,
         externalEuint64 encCap,
         bytes calldata inputProof
-    ) external onlyOperator {
+    ) external onlyOperator whenNotPaused {
         if (phoneHash == bytes32(0)) revert InvalidPhoneHash();
 
         euint64 cap = FHE.fromExternal(encCap, inputProof);
@@ -132,13 +188,13 @@ contract VexiVault is VexiZamaConfig {
         emit DailyCapUpdated(phoneHash, true);
     }
 
-    function clearDailyCap(bytes32 phoneHash) external onlyOperator {
+    function clearDailyCap(bytes32 phoneHash) external onlyOperator whenNotPaused {
         if (phoneHash == bytes32(0)) revert InvalidPhoneHash();
         hasDailyCap[phoneHash] = false;
         emit DailyCapUpdated(phoneHash, false);
     }
 
-    function setFrozen(bytes32 phoneHash, bool isFrozen) external onlyOperator {
+    function setFrozen(bytes32 phoneHash, bool isFrozen) external onlyOperator whenNotPaused {
         if (phoneHash == bytes32(0)) revert InvalidPhoneHash();
         frozen[phoneHash] = isFrozen;
         emit VaultFreezeChanged(phoneHash, isFrozen);
@@ -149,29 +205,33 @@ contract VexiVault is VexiZamaConfig {
         bytes32 toHash,
         externalEuint64 encAmount,
         bytes calldata inputProof
-    ) external onlyOperator {
+    ) external onlyOperator whenNotPaused {
         if (fromHash == bytes32(0) || toHash == bytes32(0)) revert InvalidPhoneHash();
         if (fromHash == toHash) revert SelfTransfer();
         if (frozen[fromHash]) revert VaultFrozen(fromHash);
         if (frozen[toHash]) revert VaultFrozen(toHash);
 
+        uint64 today = uint64(block.timestamp / 1 days);
+        _consumeOperatorTxQuota(today);
+
         euint64 amount = FHE.fromExternal(encAmount, inputProof);
         euint64 zero = FHE.asEuint64(0);
         euint64 fromBal = FHE.isInitialized(_balances[fromHash]) ? _balances[fromHash] : zero;
-
-        uint64 today = uint64(block.timestamp / 1 days);
         euint64 spentToday = (lastSpendDay[fromHash] == today && FHE.isInitialized(_dailySpent[fromHash]))
             ? _dailySpent[fromHash]
             : zero;
 
-        // Guard both balance and daily cap without reverting so failed transfers leak zero info.
+        // Guard balance, daily cap, and recipient uint64 overflow without reverting
+        // so failed transfers settle as silent 0-transfers with identical observable state.
         ebool ok = FHE.ge(fromBal, amount);
-        euint64 candidateSpent = FHE.add(spentToday, amount);
+        bool capped = hasDailyCap[fromHash];
+        euint64 candidateSpent;
 
-        if (hasDailyCap[fromHash]) {
-            ebool noOverflow = FHE.ge(candidateSpent, spentToday);
+        if (capped) {
+            candidateSpent = FHE.add(spentToday, amount);
+            ebool noSpentOverflow = FHE.ge(candidateSpent, spentToday);
             ebool withinCap = FHE.le(candidateSpent, _dailyCap[fromHash]);
-            ok = FHE.and(ok, FHE.and(noOverflow, withinCap));
+            ok = FHE.and(ok, FHE.and(noSpentOverflow, withinCap));
         }
 
         euint64 toBal = FHE.isInitialized(_balances[toHash]) ? _balances[toHash] : zero;
@@ -179,11 +239,11 @@ contract VexiVault is VexiZamaConfig {
         ebool noToOverflow = FHE.ge(candidateToBal, toBal);
         ok = FHE.and(ok, noToOverflow);
 
+        // Reuse candidateToBal / candidateSpent via FHE.select to avoid redundant FHE.add ops.
         euint64 actual = FHE.select(ok, amount, zero);
-
         euint64 nextFromBal = FHE.sub(fromBal, actual);
-        euint64 nextToBal = FHE.add(toBal, actual);
-        euint64 nextSpent = FHE.add(spentToday, actual);
+        euint64 nextToBal = FHE.select(ok, candidateToBal, toBal);
+        euint64 nextSpent = capped ? FHE.select(ok, candidateSpent, spentToday) : FHE.add(spentToday, actual);
 
         _balances[fromHash] = nextFromBal;
         _balances[toHash] = nextToBal;
@@ -207,6 +267,19 @@ contract VexiVault is VexiZamaConfig {
 
     function dailySpentOf(bytes32 phoneHash) external view returns (euint64) {
         return _dailySpent[phoneHash];
+    }
+
+    function _consumeOperatorTxQuota(uint64 today) private {
+        uint32 limit = maxOperatorTxsPerDay;
+        if (limit == 0) return;
+        if (operatorTxDay != today) {
+            operatorTxDay = today;
+            operatorTxCountToday = 0;
+        }
+        if (operatorTxCountToday >= limit) revert OperatorDailyLimitExceeded();
+        unchecked {
+            operatorTxCountToday += 1;
+        }
     }
 
     // Re-authorize the contract, active relayer operator, and any linked self-custody owner.
