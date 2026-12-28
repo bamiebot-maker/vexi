@@ -12,4 +12,4 @@
 - **Private key safety:** The private key and `VEXI_PHONE_PEPPER` are stored exclusively in the gitignored `.env` file.
 
 ## 2. Optional: BscScan API Key (Contract Source Verification)
-- **What is needed:** Optional `BSCSCAN_API_KEY` in `.env` if you want automated source verification on `testnet.bscscan.com` via `npx hardhat verify --network bscTestnet <address> 0x5E110b5B8a2f4ae0490755Ba95054A2c6c23208b`.
+- **What is needed:** Optional `BSCSCAN_API_KEY` in `.env` if you want automated source verification on `testnet.bscscan.com` via `npm run verify:bscTestnet` (reads `deployments/bscTestnet.json`).

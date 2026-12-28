@@ -53,6 +53,28 @@
   - Used SQLite WAL locally + `PostgresStore` (`pg.Pool`) for production rather than adding Redis (justified in `docs/DESIGN_NOTES.md`).
   - Transient `amount_units` is stored in `tx_queue` only while a job is `pending`/`submitted` for retry/replacement safety, and immediately nulled out on `confirmed` or `failed`.
 
+## Smart Contract Hardening, Invariants & Gas Audit (Completed 2026-12-28)
+- [x] **Access Control, Immutability & Emergency Recovery (`contracts/VexiVault.sol`, `docs/DESIGN_NOTES.md` Section 8):**
+  - Decided and documented **immutable** contract design (no proxy storage-collision or admin upgrade rug-pull risk).
+  - Upgraded ownership to **2-step handoff** (`transferOwnership` -> `pendingOwner` -> `acceptOwnership`).
+  - Added `owner`-only emergency recovery controls for a compromised hot `operator` key: `pause()` / `unpause()`, `emergencyFreezeVault(phoneHash, bool)`, and an on-chain `setMaxOperatorTxsPerDay(uint32)` daily value-moving tx circuit breaker (packed into existing storage slots with zero extra `SLOAD`s).
+  - Kept `syncOperatorAcl` callable while paused so a newly rotated operator can sync ACL before `unpause()`.
+- [x] **FHE Gas Optimization & Gas Report (`docs/GAS_REPORT.md`, `test/VexiVault.gas.test.ts`):**
+  - Eliminated 1–2 redundant `FHE.add` calls in `transferConfidential` by reusing `candidateToBal` and `candidateSpent` via `FHE.select`.
+  - Measured every contract function on the FHEVM mock: warm uncapped transfer = `416,463` gas (success & silent-zero identical); warm capped transfer = `478,903` gas (success & silent-zero identical).
+- [x] **Property, Fuzz, Boundary & Observable-Leak Tests (`test/VexiVault.invariants.test.ts`):**
+  - 50-op deterministic fuzz sequence proving exact total supply conservation, zero overflow/underflow, and frozen vault enforcement.
+  - `uint64` overflow protection on both deposit and transfer.
+  - Daily-cap boundaries: exact UTC midnight rollover, multiple transfers summing to exact cap, and mid-window cap lowering.
+  - Observable-leak parity: identical event count, identical `Transferred(fromHash, toHash, today)` log topics/data, and exact gas equality between valid transfer, insufficient-funds silent-zero, and over-cap silent-zero.
+- [x] **Safe Idempotent Deployment & Verification (`scripts/deploy.ts`, `scripts/verify.ts`):**
+  - Checks chainId, minimum native balance (`0.005 tBNB`), and existing `deployments/<network>.json` bytecode before deploying; writes deployment artifacts and provides `npm run verify:bscTestnet`.
+- [x] **Test Results:**
+  - `npm run compile`: clean (`Solidity 0.8.24`, `viaIR: true`)
+  - `npm run typecheck`: **0 errors**
+  - `npm test`: **41 passing, 0 failing** (`VexiVault.test.ts`: 8/8, `VexiVault.invariants.test.ts`: 5/5, `VexiVault.gas.test.ts`: 1/1, `identity-pin.test.ts`: 5/5, `vaultService.integration.test.ts`: 5/5, `ussd-sms.test.ts`: 6/6, `production-architecture.test.ts`: 11/11).
+- [ ] **BSC Testnet Live Deployment:** Still pending `tBNB` faucet funding for `0x5E110b5B8a2f4ae0490755Ba95054A2c6c23208b` (`0.0 tBNB` verified 2026-12-28; see `BLOCKERS.md`).
+
 ## Next Prompt Starting Point
-1. If `0x5E110b5B8a2f4ae0490755Ba95054A2c6c23208b` has been funded with `tBNB`, run `npm run deploy:bscTestnet`, update `VEXI_VAULT_ADDRESS` in `.env`, verify on BscScan Testnet, and run a live BSC Testnet E2E transaction.
-2. Otherwise proceed with the next queued backend/architecture prompt (no UI until explicitly requested).
+1. If `0x5E110b5B8a2f4ae0490755Ba95054A2c6c23208b` has been funded with `tBNB`, run `npm run deploy:bscTestnet`, then `npm run verify:bscTestnet`, update `VEXI_VAULT_ADDRESS` in `.env`, and run live deposit, transfer, over-cap silent-zero transfer, and freeze txs on BSC Testnet (saving tx hashes and BscScan privacy observations).
+2. Otherwise proceed with the next queued prompt (no UI until explicitly requested).

@@ -102,3 +102,37 @@ We explicitly document this in our README and pitch so we never falsely claim "t
 - On the final PIN step of a state-changing USSD operation (`Send`, `Set Daily Cap`, `Lock`, `Unlock`), Vexi validates PIN, freeze state, whitelist, and idempotency synchronously (<20ms), persists a `pending` row in `tx_queue`, and immediately returns `END Processing your request... You will receive an SMS confirmation shortly.`
 - The background `TxQueueWorker` submits the transaction with monotonic nonce tracking, +20% gas safety margin, exponential backoff retries, and stuck-tx gas bump replacement, then sends the short plain SMS receipt via Africa's Talking once confirmed (or failed).
 - **Crash safety:** If the server restarts while a job is `pending` or `submitted`, the queue worker reclaims unfinished jobs on startup using the exact same `idempotency_key`, preventing lost transfers and double-spends.
+
+---
+
+## 8. Smart Contract Semantics, Observable-Leak Audit & Immutability Decision
+
+### Daily-Cap Window Semantics
+- Windows align strictly to **UTC midnight** (`uint64 today = uint64(block.timestamp / 1 days)`).
+- Multiple transfers within the same UTC day accumulate in `_dailySpent[fromHash]`; a transfer succeeds iff `spentToday + amount <= _dailyCap[fromHash]` (with `uint64` overflow protection) and `fromBal >= amount`.
+- On the first transfer at or after `nextMidnight` (`block.timestamp / 1 days > lastSpendDay[fromHash]`), `spentToday` resets to `0` before evaluating the transfer.
+- **Lowering a cap mid-window:** `setDailyCap` updates `_dailyCap[fromHash]` immediately without resetting `_dailySpent[fromHash]`. If a user already spent `60 cUSDT` today and lowers their cap to `50 cUSDT`, any further transfer today silently moves `0` (`60 + amount > 50`); at the next UTC midnight, the `50 cUSDT` cap applies cleanly from `0`.
+
+### Observable-Leak Audit (Events, Public State, Reverts & Gas)
+| Surface | What an Observer Can Infer | What Remains Hidden |
+| :--- | :--- | :--- |
+| `Deposited(phoneHash)` | Which `phoneHash` received a deposit and when. | Deposit amount, resulting balance, whether a `uint64` overflow no-op occurred. |
+| `Transferred(fromHash, toHash, day)` | Social graph edge `(fromHash -> toHash)`, timing, frequency, and UTC day index. | Transfer amount, balances, and **whether the transfer succeeded or settled as a silent 0-transfer** (insufficient funds or over-cap). |
+| `DailyCapUpdated(phoneHash, active)` / `hasDailyCap` | Whether a vault has a daily cap enabled (`true`/`false`). | The cap value itself (`_dailyCap`) and daily spent (`_dailySpent`). |
+| `VaultFreezeChanged(phoneHash, frozen)` / `frozen` | Whether a vault is currently frozen (`LOCK`ed). | Reason for freeze or underlying balance. |
+| Reverts (`VaultFrozen`, `SelfTransfer`, `ContractPaused`, `OperatorDailyLimitExceeded`) | Public preconditions only (freeze state, pause state, operator quota). | **Never** reverts on encrypted balance or encrypted cap checks. |
+| Gas pattern | Distinguishes capped (`hasDailyCap == true`) vs uncapped transfers (already public via `hasDailyCap`), and cold vs warm recipient slots. | **Zero gas leak between success and failure:** warm `transferConfidential` success, insufficient-funds silent-zero, and over-cap silent-zero execute the exact same FHE instruction path and consume **identical gas** (verified in `test/VexiVault.invariants.test.ts` and `docs/GAS_REPORT.md`). |
+
+### Immutability Decision (Why `VexiVault` Is NOT Upgradeable)
+- **Decision:** Keep `VexiVault.sol` **immutable** (no UUPS / Transparent proxy) for testnet and v1 production.
+- **Reasons:**
+  1. An upgradeable proxy lets a compromised upgrade key replace `transferConfidential` with a contract that drains or exposes encrypted handles — turning an operational key compromise into total protocol compromise.
+  2. Proxy patterns add storage-layout collision and initializer front-running risks for minimal benefit on a ~270-line vault contract.
+  3. Operational flexibility is already covered without proxies via `setOperator` (relayer rotation), `transferOwnership` + `acceptOwnership` (2-step cold-owner handoff), `pause`/`unpause`, `emergencyFreezeVault`, and `setMaxOperatorTxsPerDay`. If a V2 contract is needed later, users can migrate cleanly to a new deployment.
+
+### Emergency Recovery Path for a Compromised Relayer (`operator`) Key
+1. **Preventive circuit breaker:** `owner` (cold multisig) configures `setMaxOperatorTxsPerDay(N)` to cap the maximum number of value-moving calls (`depositConfidential` + `transferConfidential`) the hot `operator` key can submit per UTC day.
+2. **Immediate halt:** On suspected compromise, `owner` calls `pause()` (`ContractPaused` blocks all `operator` writes immediately) and optionally `emergencyFreezeVault(phoneHash, true)` on targeted accounts.
+3. **Key rotation & ACL handoff:** `owner` calls `setOperator(newOperatorAddress)`. While still paused, `newOperator` calls `syncOperatorAcl(phoneHash)` for active vaults so it can decrypt balances immediately upon resume.
+4. **Resume:** `owner` calls `unpause()`.
+5. **Honest Zama FHEVM ACL limitation:** Zama's ACL contract does not retroactively revoke decryption permissions on *old* ciphertext handles already granted to a previous `operator`. Once rotated, the compromised key cannot submit transactions or decrypt *new* ciphertext handles produced by subsequent deposits/transfers, but any historical handle it previously held ACL on remains decryptable by that old key until overwritten.
