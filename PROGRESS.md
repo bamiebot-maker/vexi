@@ -31,4 +31,28 @@
 ## Final Backend Audit & Hardening (Completed 2026-12-28)
 - Completed independent security audit (`docs/FINAL_REPORT.md`) — fixed 6 HIGH and 2 MEDIUM/LOW findings (`VexiVault.sol` uint64 overflow guards + `syncOperatorAcl`, `app.ts` production fail-closed webhook secret + E.164-normalized rate limits, `ussd.ts` completed-session replay cache, `sms.ts` early self-transfer block, `index.ts` `0.0.0.0` host bind).
 - Verified `npm run compile`, `npm run typecheck` (`0` errors), `npm test` (**24/24 passing**), and `npm audit --omit=dev` (**0 prod vulnerabilities**).
-- Added practical `README.md`. Ready for live BSC Testnet deploy once `tBNB` arrives, followed by Phase 4 UI design.
+- Added practical `README.md`.
+
+## Production Architecture Hardening (Completed 2026-12-28)
+- [x] **Operating Rules (`docs/OPERATING_RULES.md`):** Established non-looping, max-2-retry, no-mock-in-prod, human-style ruleset.
+- [x] **Persistent Multi-Instance State & Versioned Migrations (`server/migrations.ts`, `server/db.ts`, `server/postgresStore.ts`):**
+  - Replaced all in-memory rate-limit maps (`app.ts` and `vaultService.ts`) with atomic persistent `rate_limits` table queries (`BEGIN IMMEDIATE` on SQLite WAL + `busy_timeout = 5000`, transactional `pg.Pool` in `PostgresStore`).
+  - Added versioned, repeatable `schema_migrations` (`001_initial_schema`, `002_rate_limits_and_tx_queue`), tested on both fresh DBs and legacy Phase-3 DBs.
+  - Kept Redis out (documented rationale in `docs/DESIGN_NOTES.md` Section 7).
+- [x] **Async USSD-to-SMS Settlement & Relayer Tx Queue (`server/txQueue.ts`, `server/smsNotifier.ts`, `server/ussd.ts`, `server/zamaRelayer.ts`):**
+  - USSD `Send`, `Set Daily Cap`, `Lock`, and `Unlock` validate PIN/guardrails synchronously (<50ms), enqueue an idempotent `tx_queue` job, return `END Processing... You will receive an SMS confirmation shortly.` immediately (preventing Africa's Talking 5–10s USSD hop timeouts), execute on-chain in the background, clear `amount_units` and `notify_phone` upon completion, and send confirmation SMS via Africa's Talking Messaging API.
+  - `TxQueueWorker` provides monotonic nonce allocation, +20% gas limit & gas price safety margin, exponential backoff retry, +25% gas-bump stuck-transaction replacement on the same nonce, and crash/restart recovery for in-flight `submitted` jobs.
+- [x] **Startup Config, Structured Logging, Readiness & Graceful Shutdown (`server/config.ts`, `server/logger.ts`, `server/app.ts`, `server/index.ts`, `.env.example`):**
+  - Zod `loadConfig()` fails fast on missing/invalid env vars.
+  - JSON `createLogger()` automatically redacts PINs, phone numbers, secrets, and amounts.
+  - Added `GET /api/ready` (DB ping, migration count, queue stats, `503` during shutdown) and `SIGINT`/`SIGTERM` graceful shutdown.
+- [x] **Test Results:**
+  - `npm run typecheck`: **0 errors**
+  - `npm test`: **35 passing, 0 failing** (`test/production-architecture.test.ts`: **11/11**, plus all 24 existing tests).
+- **Deviations from Spec:**
+  - Used SQLite WAL locally + `PostgresStore` (`pg.Pool`) for production rather than adding Redis (justified in `docs/DESIGN_NOTES.md`).
+  - Transient `amount_units` is stored in `tx_queue` only while a job is `pending`/`submitted` for retry/replacement safety, and immediately nulled out on `confirmed` or `failed`.
+
+## Next Prompt Starting Point
+1. If `0x5E110b5B8a2f4ae0490755Ba95054A2c6c23208b` has been funded with `tBNB`, run `npm run deploy:bscTestnet`, update `VEXI_VAULT_ADDRESS` in `.env`, verify on BscScan Testnet, and run a live BSC Testnet E2E transaction.
+2. Otherwise proceed with the next queued backend/architecture prompt (no UI until explicitly requested).
