@@ -1,0 +1,73 @@
+# Vexi — Critical Design Review & Threat Model
+
+This document gives an honest engineering review of Vexi's privacy, trust, and security boundaries. Nothing here is overclaimed: where a guarantee is only off-chain, it is explicitly labeled off-chain.
+
+---
+
+## 1. `phoneHash = keccak256(pepper || phone)` — Small Search Space Risk
+
+**The problem:** E.164 phone numbers have very low entropy. Nigerian mobile numbers (`+234` + 3-digit operator prefix + 7 digits) have roughly `~10^8` active combinations. An unsalted `keccak256(phone)` can be brute-forced on a single consumer GPU in seconds, de-anonymizing every vault on BscScan.
+
+**Our decision:**
+- Compute `phoneHash = keccak256(abi.encodePacked(VEXI_PHONE_PEPPER, normalizedE164Phone))` off-chain using a **256-bit cryptographically random server-side pepper** (`VEXI_PHONE_PEPPER`, 32 bytes hex).
+- **Where the pepper lives:** Stored only as a server-side secret environment variable (`VEXI_PHONE_PEPPER` in `.env` locally, encrypted secret manager / Vercel / Fly secret in production). It is **never** committed to Git, never sent to the browser, and never written to the blockchain.
+- **Honest trade-off:**
+  - If an attacker only watches BSC Testnet, they cannot reverse `phoneHash` to a phone number without the 256-bit pepper.
+  - **If the server pepper leaks**, an attacker can build a rainbow table over Nigerian phone numbers and link every historical `phoneHash` on-chain to a real phone number (though balances and transfer amounts still remain FHE-encrypted).
+  - Rotating the pepper breaks deterministic pre-creation lookup unless vaults are migrated, so `VEXI_PHONE_PEPPER` must be treated as a Tier-1 secret (same sensitivity as a KMS root key).
+
+---
+
+## 2. On-Chain vs. Off-Chain Guarantees (No Overclaiming)
+
+| Security Control | Enforced On-Chain? | Enforced Off-Chain? | Honest Explanation |
+| :--- | :---: | :---: | :--- |
+| **Balance & transfer amount confidentiality** | **Yes** | No | Stored as `euint64` ciphertexts under Zama FHEVM; arithmetic runs homomorphically via `FHE.add`, `FHE.sub`, `FHE.ge`, `FHE.le`, `FHE.select`. |
+| **No revert-based balance leak** | **Yes** | No | `transferConfidential` never reverts on insufficient funds or daily-cap overflow; it uses `FHE.select(ok, amount, 0)` so failed transfers settle as silent 0-amount transfers. |
+| **Encrypted daily spending cap & 24h reset** | **Yes** | Also checked | Enforced inside `VexiVault.sol` using `block.timestamp / 1 days` window + encrypted `_dailySpent` vs `_dailyCap`. |
+| **Vault freeze / `LOCK` kill-switch** | **Yes** | Also checked | `frozen[phoneHash] == true` reverts outbound transfers on-chain until explicitly unfrozen. |
+| **4-digit user PIN verification** | **No** | **Yes** | Checked off-chain by the Vexi relayer (`scrypt` hash with per-user salt) before signing a transaction. The smart contract cannot verify a user's PIN without exposing it or adding heavy ZK proofs. |
+| **Contact whitelist / eldercare rules** | **No** *(Phase 1)* | **Yes** | Enforced off-chain by the SMS/USSD relayer before submission (can optionally be moved on-chain as `mapping(bytes32 => mapping(bytes32 => bool))` in a later phase, at the cost of revealing the social graph on-chain). |
+| **Phone ownership / SIM-swap defense** | **No** | **Partial** | Telecom USSD/SMS caller ID proves SIM possession, not human identity. PIN + on-chain daily cap + `LOCK` command mitigate damage from SIM swaps, but cannot prevent a telco insider who also knows the user's PIN. |
+
+---
+
+## 3. What Remains Visible On-Chain (Metadata Leakage)
+
+Even with Zama FHEVM encrypting all amounts and balances, BSC Testnet is a public blockchain. Any observer watching `VexiVault` on BscScan can still see:
+1. **Pseudonymous `bytes32 phoneHash` handles** passed as calldata/events for `fromHash` and `toHash`.
+2. **Transaction graph & timing:** which `phoneHash` interacts with which `phoneHash`, how often, and at what exact UTC timestamp (e.g. a weekly payroll pattern).
+3. **Public boolean state:** whether a `phoneHash` is `frozen` (`LOCK`ed), and the plaintext `lastResetDay` (`block.timestamp / 1 days`) when its daily window last rolled over.
+4. **Gas usage and relayer address:** every transaction originates from the Vexi relayer EOA (`operator`), and gas used reveals which function was called (`deposit`, `transfer`, `setDailyCap`, `setFrozen`).
+
+We explicitly document this in our README and pitch so we never falsely claim "total metadata anonymity."
+
+---
+
+## 4. Balance Checking & Decryption Rights (Relayer Custody Reality)
+
+**How Zama user decryption works:** Only an address explicitly granted ACL permission via `FHE.allow(handle, addr)` can sign an EIP-712 re-encryption request to Zama's KMS/relayer and decrypt a ciphertext handle.
+
+**Why a feature phone cannot hold an Ethereum private key:** A \$10 Nokia phone running USSD (`*384*8394#`) or plain SMS has no browser, no WASM, no secp256k1 signer, and no internet.
+
+**Our Phase 1 architectural decision (honest trade-off):**
+- `VexiVault.sol` grants ACL decryption rights (`FHE.allow(balanceHandle, operator)`) to the **designated Vexi `operator` (relayer) address** (and optionally to a self-custodial `vaultOwner` EOA if a smartphone user later links a wallet and upgrades out of USSD-only custody).
+- When a USSD/SMS user enters their PIN and requests `Check Balance`, the Vexi backend uses the `operator` signer to request user-decryption from Zama's KMS, formats the plaintext balance in the USSD `END` response, and **never stores plaintext balances in the database**.
+- **Honest label:** For feature-phone users, Vexi is **publicly confidential (zero on-chain leakage)** with **relayer-assisted custody** — NOT pure trustless self-custody. Users who later get a smartphone can bind an EOA (`linkOwner`) to claim self-custodial decryption rights.
+
+---
+
+## 5. Relayer (`operator`) Key Trust & Risk Model
+
+**What the `operator` key can do:**
+- Submit `depositConfidential`, `transferConfidential`, `setDailyCap`, and `setFrozen` calls on behalf of USSD/SMS users (and sponsor tBNB gas).
+- Decrypt balances for vaults where `operator` has ACL permission.
+
+**What the `operator` key CANNOT bypass once set:**
+- If a vault is `frozen`, `transferConfidential` reverts until explicitly unfrozen.
+- `transferConfidential` always enforces the on-chain encrypted `_balances` and `_dailyCap` checks via `FHE.select` (even if the relayer submits an over-balance or over-cap transfer, the contract silently moves `0`).
+
+**Mitigations for production hardening:**
+- Separate `owner` (cold multisig admin who can rotate `operator` or pause) from `operator` (hot relayer key that only holds small tBNB gas funds).
+- Keep the `operator` private key exclusively in server secrets (`.env` locally, HSM/KMS in production), never in client code or Git.
+- Rate-limit USSD/SMS endpoints and require `scrypt` PIN verification + lockout after 3 failed PIN attempts before the relayer signs any transaction.
