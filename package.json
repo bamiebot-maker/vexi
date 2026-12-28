@@ -9,6 +9,7 @@
     "lint": "tsc --noEmit",
     "test": "hardhat test",
     "start:server": "tsx server/index.ts",
+    "demo:e2e": "tsx scripts/demo-e2e.ts",
     "load:test": "tsx scripts/loadTest.ts",
     "db:backup": "tsx scripts/backupDb.ts",
     "deploy:bscTestnet": "hardhat run scripts/deploy.ts --network bscTestnet",
