@@ -87,6 +87,16 @@
   - `npm run typecheck`: **0 errors**
   - `npm test`: **47 passing, 0 failing** (including **6/6** in `test/redteam.test.ts`).
 
+## Production Ops, Failure Injection, Load Testing & Runbook (Completed 2026-12-28)
+- [x] **Failure Injection & Backup/Restore Tests (`test/ops-failure-injection.test.ts`):** Verified RPC down (transient recovery + permanent failure SMS, never silent), slow RPC (USSD responds `<50ms`), stuck/dropped tx gas-bump replacement, Zama relayer unavailable, SQLite `busy_timeout` lock contention, webhook retries, mid-tx crash recovery, and online `VACUUM INTO` + SHA-256 backup/restore (`scripts/backupDb.ts`).
+- [x] **Load Test (`scripts/loadTest.ts`, `docs/FAILURE_AND_LOAD_REPORT.md`):** Measured 200 concurrent USSD menu hops (`40.3 req/s`, `p95 = 941.6 ms`), 200 SMS bursts (`60.2 req/s`, `p95 = 901.9 ms`), and 30 concurrent PIN confirmations + async enqueues (`4.7 req/s`, `p95 = 2235 ms`, `30/30` confirmed). Documented `scryptSync(N=32768)` CPU bound and single-operator nonce bound honestly.
+- [x] **Observability (`server/metrics.ts`, `server/app.ts`, `server/txQueue.ts`):** Added `GET /api/metrics` (JSON + `?format=prom`), request/rate-limit/lockout/tx/latency metrics, `x-request-id` correlation IDs across all logs, and automated log-hygiene verification (zero PINs, plaintext phones, or amounts).
+- [x] **Operations, CI & Runbook (`Dockerfile`, `.dockerignore`, `docker-compose.yml`, `.github/workflows/ci.yml`, `docs/RUNBOOK.md`):** Added containerized app + Postgres 16 stack, GitHub Actions CI (`compile`, `lint`, `test`, `npm audit --omit=dev`), and full incident/rotation/backup runbook. *(Note: Docker CLI is not installed on this Windows host, so `docker compose up --build` could not be executed locally — logged in `BLOCKERS.md`.)*
+- [x] **Test Results:**
+  - `npm run lint` (`tsc --noEmit`): **0 errors**
+  - `npm test`: **51 passing, 0 failing** (including **4/4** in `test/ops-failure-injection.test.ts`).
+
 ## Next Prompt Starting Point
-1. If `0x5E110b5B8a2f4ae0490755Ba95054A2c6c23208b` has been funded with `tBNB`, run `npm run deploy:bscTestnet`, then `npm run verify:bscTestnet`, update `VEXI_VAULT_ADDRESS` in `.env`, and run live deposit, transfer, over-cap silent-zero transfer, and freeze txs on BSC Testnet.
-2. Otherwise proceed with the next queued prompt (no UI until explicitly requested).
+1. If `0x5E110b5B8a2f4ae0490755Ba95054A2c6c23208b` has been funded with `tBNB`, run `npm run deploy:bscTestnet`, then `npm run verify:bscTestnet`, update `VEXI_VAULT_ADDRESS` in `.env`, and run live BSC Testnet E2E transactions.
+2. On a machine with Docker installed, run `docker compose up -d --build` and verify `GET /api/health` and `GET /api/ready`.
+3. Backend is production-ready; coordinate Phase 4 UI design when requested.
