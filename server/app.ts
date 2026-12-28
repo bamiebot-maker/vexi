@@ -2,13 +2,17 @@ import crypto from "node:crypto";
 import express, { type Express, type NextFunction, type Request, type Response } from "express";
 import { VexiStore } from "./db";
 import { normalizePhoneNumber } from "./identity";
+import { createLogger, type Logger } from "./logger";
 import { VexiVaultService } from "./vaultService";
 import { UssdHandler } from "./ussd";
 import { SmsAgent, type LlmFallbackParser } from "./sms";
+import type { TxQueueWorker } from "./txQueue";
 
 export interface VexiAppOptions {
   store: VexiStore;
   service: VexiVaultService;
+  txQueue?: TxQueueWorker;
+  logger?: Logger;
   pepper?: string;
   webhookSecret?: string;
   allowUnauthenticatedWebhooks?: boolean;
@@ -16,6 +20,7 @@ export interface VexiAppOptions {
   rateLimitWindowMs?: number;
   now?: () => number;
   llmParser?: LlmFallbackParser;
+  isShuttingDown?: () => boolean;
 }
 
 function timingSafeMatch(provided: string, expected: string): boolean {
@@ -31,7 +36,10 @@ export function createVexiApp(opts: VexiAppOptions): Express {
   app.use(express.json({ limit: "64kb" }));
 
   const now = opts.now ?? (() => Date.now());
+  const logger = opts.logger ?? createLogger(() => {});
+  const isShuttingDown = opts.isShuttingDown ?? (() => false);
   const webhookSecret = (opts.webhookSecret ?? process.env.VEXI_WEBHOOK_SECRET ?? "").trim();
+
   if (
     process.env.NODE_ENV === "production" &&
     !webhookSecret &&
@@ -39,11 +47,15 @@ export function createVexiApp(opts: VexiAppOptions): Express {
   ) {
     throw new Error("VEXI_WEBHOOK_SECRET is required when NODE_ENV=production.");
   }
+
   const rateLimitMax = opts.rateLimitMax ?? 20;
   const rateLimitWindowMs = opts.rateLimitWindowMs ?? 60_000;
-  const phoneBuckets = new Map<string, number[]>();
 
-  const ussd = new UssdHandler(opts.store, opts.service, { pepper: opts.pepper, now });
+  const ussd = new UssdHandler(opts.store, opts.service, {
+    pepper: opts.pepper,
+    now,
+    txQueue: opts.txQueue,
+  });
   const sms = new SmsAgent(opts.store, opts.service, {
     pepper: opts.pepper,
     now,
@@ -57,6 +69,7 @@ export function createVexiApp(opts: VexiAppOptions): Express {
     const provided = headerVal || queryVal;
 
     if (!provided || !timingSafeMatch(provided, webhookSecret)) {
+      logger.warn("webhook_unauthorized", { path: req.path });
       res.status(401).json({ error: "Unauthorized webhook source" });
       return;
     }
@@ -70,13 +83,7 @@ export function createVexiApp(opts: VexiAppOptions): Express {
     } catch {
       // Keep raw key for malformed numbers so floods are still throttled.
     }
-    const nowMs = now();
-    const cutoff = nowMs - rateLimitWindowMs;
-    const recent = (phoneBuckets.get(key) || []).filter((t) => t > cutoff);
-    if (recent.length >= rateLimitMax) return false;
-    recent.push(nowMs);
-    phoneBuckets.set(key, recent);
-    return true;
+    return opts.store.consumeRateLimit(`http:${key}`, rateLimitMax, rateLimitWindowMs, now());
   }
 
   app.get("/api/health", (_req, res) => {
@@ -88,10 +95,30 @@ export function createVexiApp(opts: VexiAppOptions): Express {
     });
   });
 
+  app.get("/api/ready", (_req, res) => {
+    if (isShuttingDown()) {
+      res.status(503).json({ ok: false, reason: "shutting_down" });
+      return;
+    }
+    const dbOk = opts.store.ping();
+    if (!dbOk) {
+      res.status(503).json({ ok: false, db: "down" });
+      return;
+    }
+    res.status(200).json({
+      ok: true,
+      db: "ok",
+      migrations: opts.store.getAppliedMigrations().length,
+      queue: opts.txQueue ? opts.txQueue.getStats() : null,
+      timestamp: new Date(now()).toISOString(),
+    });
+  });
+
   // Africa's Talking USSD webhook (application/x-www-form-urlencoded -> text/plain CON/END)
   app.post("/api/ussd", verifyWebhookSource, async (req, res) => {
     const phoneNumber = String(req.body?.phoneNumber || "");
     if (!checkPhoneRateLimit(phoneNumber)) {
+      logger.warn("ussd_rate_limited", { path: "/api/ussd" });
       res.status(429).type("text/plain").send("END Too many requests. Please wait a minute.");
       return;
     }
@@ -110,6 +137,7 @@ export function createVexiApp(opts: VexiAppOptions): Express {
   app.post("/api/sms", verifyWebhookSource, async (req, res) => {
     const from = String(req.body?.from || "");
     if (!checkPhoneRateLimit(from)) {
+      logger.warn("sms_rate_limited", { path: "/api/sms" });
       res.status(429).json({ reply: "Too many SMS requests. Please wait a minute.", duplicate: false });
       return;
     }

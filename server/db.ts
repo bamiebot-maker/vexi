@@ -1,6 +1,8 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { MIGRATIONS } from "./migrations";
 
 export interface UserRecord {
   phoneHash: string;
@@ -36,10 +38,13 @@ export interface SessionRecord {
   expiresAtMs: number;
 }
 
+export type TxKind = "deposit" | "transfer" | "set_cap" | "clear_cap" | "lock" | "unlock";
+export type TxQueueStatus = "pending" | "submitted" | "confirmed" | "failed";
+
 export interface TxRecord {
   id: string;
   idempotencyKey: string;
-  kind: "deposit" | "transfer" | "set_cap" | "clear_cap" | "lock" | "unlock";
+  kind: TxKind;
   fromHash: string;
   toHash: string | null;
   txHash: string;
@@ -47,9 +52,39 @@ export interface TxRecord {
   createdAt: string;
 }
 
+export interface TxQueueRecord {
+  id: string;
+  idempotencyKey: string;
+  kind: TxKind;
+  fromHash: string;
+  toHash: string | null;
+  amountUnits: string | null;
+  notifyPhone: string | null;
+  notifyLabel: string | null;
+  status: TxQueueStatus;
+  nonce: number | null;
+  gasPriceWei: string | null;
+  txHash: string | null;
+  attempts: number;
+  maxAttempts: number;
+  nextRetryAtMs: number;
+  submittedAtMs: number | null;
+  lastError: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AppliedMigration {
+  version: number;
+  name: string;
+  appliedAt: string;
+}
+
 /**
  * SQLite persistence using Node's built-in node:sqlite (Postgres-compatible schema).
- * Deliberately never stores plaintext balances or transfer amounts.
+ * Uses WAL mode + busy_timeout so multiple server instances can safely share one DB file.
+ * Deliberately never stores plaintext balances or PINs; clears transient tx_queue amounts
+ * immediately upon confirmation or failure.
  */
 export class VexiStore {
   private readonly db: DatabaseSync;
@@ -59,62 +94,97 @@ export class VexiStore {
       fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
     }
     this.db = new DatabaseSync(dbPath);
-    this.migrate();
+    if (dbPath !== ":memory:") {
+      this.db.exec("PRAGMA journal_mode = WAL;");
+      this.db.exec("PRAGMA busy_timeout = 5000;");
+    }
+    this.db.exec("PRAGMA foreign_keys = ON;");
+    this.runMigrations();
   }
 
-  private migrate(): void {
+  runMigrations(): void {
     this.db.exec(`
-      CREATE TABLE IF NOT EXISTS users (
-        phone_hash TEXT PRIMARY KEY,
-        phone_e164 TEXT UNIQUE NOT NULL,
-        pin_salt TEXT NOT NULL,
-        pin_hash TEXT NOT NULL,
-        failed_pin_attempts INTEGER NOT NULL DEFAULT 0,
-        locked_until_ms INTEGER NOT NULL DEFAULT 0,
-        whitelist_enabled INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS aliases (
-        owner_hash TEXT NOT NULL,
-        alias_lower TEXT NOT NULL,
-        display_alias TEXT NOT NULL,
-        target_phone_e164 TEXT NOT NULL,
-        target_hash TEXT NOT NULL,
-        PRIMARY KEY (owner_hash, alias_lower)
-      );
-
-      CREATE TABLE IF NOT EXISTS whitelist (
-        owner_hash TEXT NOT NULL,
-        target_hash TEXT NOT NULL,
-        label TEXT NOT NULL,
-        created_at TEXT NOT NULL,
-        PRIMARY KEY (owner_hash, target_hash)
-      );
-
-      CREATE TABLE IF NOT EXISTS sessions (
-        session_id TEXT PRIMARY KEY,
-        phone_hash TEXT NOT NULL,
-        state TEXT NOT NULL,
-        payload_json TEXT NOT NULL,
-        expires_at_ms INTEGER NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS transactions (
-        id TEXT PRIMARY KEY,
-        idempotency_key TEXT UNIQUE NOT NULL,
-        kind TEXT NOT NULL,
-        from_hash TEXT NOT NULL,
-        to_hash TEXT,
-        tx_hash TEXT NOT NULL,
-        status TEXT NOT NULL,
-        created_at TEXT NOT NULL
+      CREATE TABLE IF NOT EXISTS schema_migrations (
+        version INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        applied_at TEXT NOT NULL
       );
     `);
+
+    const appliedRows = this.db
+      .prepare(`SELECT version FROM schema_migrations`)
+      .all() as Array<{ version: number }>;
+    const applied = new Set(appliedRows.map((r) => Number(r.version)));
+
+    for (const migration of MIGRATIONS) {
+      if (applied.has(migration.version)) continue;
+      this.db.exec("BEGIN IMMEDIATE;");
+      try {
+        // Re-check inside transaction in case another instance migrated concurrently.
+        const exists = this.db
+          .prepare(`SELECT 1 AS ok FROM schema_migrations WHERE version = ?`)
+          .get(migration.version) as { ok?: number } | undefined;
+        if (!exists?.ok) {
+          this.db.exec(migration.sql);
+          this.db
+            .prepare(`INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)`)
+            .run(migration.version, migration.name, new Date().toISOString());
+        }
+        this.db.exec("COMMIT;");
+      } catch (err) {
+        this.db.exec("ROLLBACK;");
+        throw err;
+      }
+    }
+  }
+
+  getAppliedMigrations(): AppliedMigration[] {
+    const rows = this.db
+      .prepare(`SELECT version, name, applied_at FROM schema_migrations ORDER BY version ASC`)
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      version: Number(r.version),
+      name: String(r.name),
+      appliedAt: String(r.applied_at),
+    }));
+  }
+
+  ping(): boolean {
+    try {
+      const row = this.db.prepare(`SELECT 1 AS ok`).get() as { ok?: number } | undefined;
+      return row?.ok === 1;
+    } catch {
+      return false;
+    }
   }
 
   close(): void {
     this.db.close();
+  }
+
+  consumeRateLimit(bucketKey: string, max: number, windowMs: number, nowMs: number): boolean {
+    const cutoff = nowMs - windowMs;
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      this.db
+        .prepare(`DELETE FROM rate_limits WHERE bucket_key = ? AND ts_ms <= ?`)
+        .run(bucketKey, cutoff);
+      const countRow = this.db
+        .prepare(`SELECT COUNT(*) AS cnt FROM rate_limits WHERE bucket_key = ?`)
+        .get(bucketKey) as { cnt: number };
+      if (Number(countRow.cnt) >= max) {
+        this.db.exec("COMMIT;");
+        return false;
+      }
+      this.db
+        .prepare(`INSERT INTO rate_limits (bucket_key, ts_ms) VALUES (?, ?)`)
+        .run(bucketKey, nowMs);
+      this.db.exec("COMMIT;");
+      return true;
+    } catch (err) {
+      this.db.exec("ROLLBACK;");
+      throw err;
+    }
   }
 
   createUser(user: {
@@ -292,7 +362,7 @@ export class VexiStore {
   recordTransaction(tx: TxRecord): void {
     this.db
       .prepare(
-        `INSERT INTO transactions (id, idempotency_key, kind, from_hash, to_hash, tx_hash, status, created_at)
+        `INSERT OR IGNORE INTO transactions (id, idempotency_key, kind, from_hash, to_hash, tx_hash, status, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
@@ -316,16 +386,277 @@ export class VexiStore {
     return rows.map((r) => this.mapTx(r));
   }
 
+  enqueueTx(input: {
+    id?: string;
+    idempotencyKey: string;
+    kind: TxKind;
+    fromHash: string;
+    toHash?: string | null;
+    amountUnits?: bigint | null;
+    notifyPhone?: string | null;
+    notifyLabel?: string | null;
+    maxAttempts?: number;
+    nowMs?: number;
+  }): { job: TxQueueRecord; created: boolean } {
+    const id = input.id || crypto.randomUUID();
+    const nowIso = new Date(input.nowMs ?? Date.now()).toISOString();
+    const res = this.db
+      .prepare(
+        `INSERT OR IGNORE INTO tx_queue (
+           id, idempotency_key, kind, from_hash, to_hash, amount_units,
+           notify_phone, notify_label, status, attempts, max_attempts,
+           next_retry_at_ms, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, 0, ?, ?)`
+      )
+      .run(
+        id,
+        input.idempotencyKey,
+        input.kind,
+        input.fromHash,
+        input.toHash ?? null,
+        input.amountUnits !== undefined && input.amountUnits !== null
+          ? input.amountUnits.toString()
+          : null,
+        input.notifyPhone ?? null,
+        input.notifyLabel ?? null,
+        input.maxAttempts ?? 5,
+        nowIso,
+        nowIso
+      );
+
+    const job = this.getTxQueueByIdempotencyKey(input.idempotencyKey)!;
+    return { job, created: Number(res.changes) > 0 };
+  }
+
+  getTxQueueById(id: string): TxQueueRecord | null {
+    const row = this.db
+      .prepare(`SELECT * FROM tx_queue WHERE id = ?`)
+      .get(id) as Record<string, unknown> | undefined;
+    return row ? this.mapTxQueue(row) : null;
+  }
+
+  getTxQueueByIdempotencyKey(idempotencyKey: string): TxQueueRecord | null {
+    const row = this.db
+      .prepare(`SELECT * FROM tx_queue WHERE idempotency_key = ?`)
+      .get(idempotencyKey) as Record<string, unknown> | undefined;
+    return row ? this.mapTxQueue(row) : null;
+  }
+
+  listTxQueueByStatus(status: TxQueueStatus, limit = 100): TxQueueRecord[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM tx_queue WHERE status = ? ORDER BY created_at ASC LIMIT ?`)
+      .all(status, limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapTxQueue(r));
+  }
+
+  /**
+   * Atomically claims the next due pending job or submitted job for status check / replacement.
+   * Sets a short lease via next_retry_at_ms so concurrent instances do not double-submit.
+   */
+  claimNextDueTx(nowMs: number, leaseMs = 15_000): TxQueueRecord | null {
+    const nowIso = new Date(nowMs).toISOString();
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      const row = this.db
+        .prepare(
+          `SELECT * FROM tx_queue
+           WHERE (status = 'pending' AND next_retry_at_ms <= ?)
+              OR (status = 'submitted' AND next_retry_at_ms <= ?)
+           ORDER BY
+             CASE WHEN status = 'submitted' THEN 0 ELSE 1 END,
+             created_at ASC
+           LIMIT 1`
+        )
+        .get(nowMs, nowMs) as Record<string, unknown> | undefined;
+
+      if (!row) {
+        this.db.exec("COMMIT;");
+        return null;
+      }
+
+      const id = String(row.id);
+      const isPending = String(row.status) === "pending";
+      const nextAttempts = isPending ? Number(row.attempts) + 1 : Number(row.attempts);
+
+      this.db
+        .prepare(
+          `UPDATE tx_queue
+           SET attempts = ?, next_retry_at_ms = ?, updated_at = ?
+           WHERE id = ?`
+        )
+        .run(nextAttempts, nowMs + leaseMs, nowIso, id);
+
+      const claimed = this.db
+        .prepare(`SELECT * FROM tx_queue WHERE id = ?`)
+        .get(id) as Record<string, unknown>;
+      this.db.exec("COMMIT;");
+      return this.mapTxQueue(claimed);
+    } catch (err) {
+      this.db.exec("ROLLBACK;");
+      throw err;
+    }
+  }
+
+  markTxSubmitted(
+    id: string,
+    nonce: number,
+    gasPriceWei: string,
+    txHash: string,
+    nowMs: number,
+    recheckDelayMs = 500
+  ): void {
+    const nowIso = new Date(nowMs).toISOString();
+    this.db
+      .prepare(
+        `UPDATE tx_queue
+         SET status = 'submitted',
+             nonce = ?,
+             gas_price_wei = ?,
+             tx_hash = ?,
+             submitted_at_ms = ?,
+             next_retry_at_ms = ?,
+             last_error = NULL,
+             updated_at = ?
+         WHERE id = ?`
+      )
+      .run(nonce, gasPriceWei, txHash, nowMs, nowMs + recheckDelayMs, nowIso, id);
+  }
+
+  markTxConfirmed(id: string, txHash: string, nowMs: number): void {
+    const nowIso = new Date(nowMs).toISOString();
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      const row = this.db
+        .prepare(`SELECT * FROM tx_queue WHERE id = ?`)
+        .get(id) as Record<string, unknown> | undefined;
+
+      // Clear transient amount and notify_phone so completed rows never retain plaintext amounts.
+      this.db
+        .prepare(
+          `UPDATE tx_queue
+           SET status = 'confirmed',
+               tx_hash = ?,
+               amount_units = NULL,
+               notify_phone = NULL,
+               last_error = NULL,
+               updated_at = ?
+           WHERE id = ?`
+        )
+        .run(txHash, nowIso, id);
+
+      if (row) {
+        this.db
+          .prepare(
+            `INSERT OR IGNORE INTO transactions (id, idempotency_key, kind, from_hash, to_hash, tx_hash, status, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, 'confirmed', ?)`
+          )
+          .run(
+            String(row.id),
+            String(row.idempotency_key),
+            String(row.kind),
+            String(row.from_hash),
+            row.to_hash ? String(row.to_hash) : null,
+            txHash,
+            nowIso
+          );
+      }
+      this.db.exec("COMMIT;");
+    } catch (err) {
+      this.db.exec("ROLLBACK;");
+      throw err;
+    }
+  }
+
+  markTxRetry(
+    id: string,
+    nextRetryAtMs: number,
+    lastError: string,
+    nowMs: number,
+    resetToPending = true
+  ): void {
+    const nowIso = new Date(nowMs).toISOString();
+    if (resetToPending) {
+      this.db
+        .prepare(
+          `UPDATE tx_queue
+           SET status = 'pending',
+               next_retry_at_ms = ?,
+               last_error = ?,
+               updated_at = ?
+           WHERE id = ?`
+        )
+        .run(nextRetryAtMs, lastError, nowIso, id);
+    } else {
+      this.db
+        .prepare(
+          `UPDATE tx_queue
+           SET next_retry_at_ms = ?,
+               last_error = ?,
+               updated_at = ?
+           WHERE id = ?`
+        )
+        .run(nextRetryAtMs, lastError, nowIso, id);
+    }
+  }
+
+  markTxFailed(id: string, lastError: string, nowMs: number): void {
+    const nowIso = new Date(nowMs).toISOString();
+    this.db
+      .prepare(
+        `UPDATE tx_queue
+         SET status = 'failed',
+             amount_units = NULL,
+             notify_phone = NULL,
+             last_error = ?,
+             updated_at = ?
+         WHERE id = ?`
+      )
+      .run(lastError, nowIso, id);
+  }
+
+  getMaxAssignedNonce(): number | null {
+    const row = this.db
+      .prepare(
+        `SELECT MAX(nonce) AS max_nonce FROM tx_queue WHERE nonce IS NOT NULL AND status IN ('submitted', 'confirmed')`
+      )
+      .get() as { max_nonce: number | null } | undefined;
+    return row && row.max_nonce !== null ? Number(row.max_nonce) : null;
+  }
+
   private mapTx(row: Record<string, unknown>): TxRecord {
     return {
       id: String(row.id),
       idempotencyKey: String(row.idempotency_key),
-      kind: row.kind as TxRecord["kind"],
+      kind: row.kind as TxKind,
       fromHash: String(row.from_hash),
       toHash: row.to_hash ? String(row.to_hash) : null,
       txHash: String(row.tx_hash),
       status: row.status as TxRecord["status"],
       createdAt: String(row.created_at),
+    };
+  }
+
+  private mapTxQueue(row: Record<string, unknown>): TxQueueRecord {
+    return {
+      id: String(row.id),
+      idempotencyKey: String(row.idempotency_key),
+      kind: row.kind as TxKind,
+      fromHash: String(row.from_hash),
+      toHash: row.to_hash ? String(row.to_hash) : null,
+      amountUnits: row.amount_units !== null && row.amount_units !== undefined ? String(row.amount_units) : null,
+      notifyPhone: row.notify_phone !== null && row.notify_phone !== undefined ? String(row.notify_phone) : null,
+      notifyLabel: row.notify_label !== null && row.notify_label !== undefined ? String(row.notify_label) : null,
+      status: row.status as TxQueueStatus,
+      nonce: row.nonce !== null && row.nonce !== undefined ? Number(row.nonce) : null,
+      gasPriceWei: row.gas_price_wei !== null && row.gas_price_wei !== undefined ? String(row.gas_price_wei) : null,
+      txHash: row.tx_hash !== null && row.tx_hash !== undefined ? String(row.tx_hash) : null,
+      attempts: Number(row.attempts),
+      maxAttempts: Number(row.max_attempts),
+      nextRetryAtMs: Number(row.next_retry_at_ms),
+      submittedAtMs: row.submitted_at_ms !== null && row.submitted_at_ms !== undefined ? Number(row.submitted_at_ms) : null,
+      lastError: row.last_error !== null && row.last_error !== undefined ? String(row.last_error) : null,
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
     };
   }
 }

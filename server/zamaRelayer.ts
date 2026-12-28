@@ -13,26 +13,55 @@ export const VEXI_VAULT_ABI = [
   "function operator() external view returns (address)",
 ];
 
+export interface TxSubmitOptions {
+  nonce?: number;
+  gasPriceWei?: bigint;
+  waitForConfirmation?: boolean;
+}
+
 export interface ChainTxResult {
   txHash: string;
+  pending?: boolean;
 }
+
+export type ReceiptStatus = "pending" | "confirmed" | "reverted";
 
 export interface VaultRelayer {
   readonly vaultAddress: string;
   readonly operatorAddress: string;
-  depositConfidential(phoneHash: string, amountUnits: bigint): Promise<ChainTxResult>;
-  transferConfidential(fromHash: string, toHash: string, amountUnits: bigint): Promise<ChainTxResult>;
-  setDailyCap(phoneHash: string, capUnits: bigint): Promise<ChainTxResult>;
-  clearDailyCap(phoneHash: string): Promise<ChainTxResult>;
-  setFrozen(phoneHash: string, frozen: boolean): Promise<ChainTxResult>;
+  depositConfidential(
+    phoneHash: string,
+    amountUnits: bigint,
+    opts?: TxSubmitOptions
+  ): Promise<ChainTxResult>;
+  transferConfidential(
+    fromHash: string,
+    toHash: string,
+    amountUnits: bigint,
+    opts?: TxSubmitOptions
+  ): Promise<ChainTxResult>;
+  setDailyCap(
+    phoneHash: string,
+    capUnits: bigint,
+    opts?: TxSubmitOptions
+  ): Promise<ChainTxResult>;
+  clearDailyCap(phoneHash: string, opts?: TxSubmitOptions): Promise<ChainTxResult>;
+  setFrozen(phoneHash: string, frozen: boolean, opts?: TxSubmitOptions): Promise<ChainTxResult>;
   isFrozen(phoneHash: string): Promise<boolean>;
   decryptBalance(phoneHash: string): Promise<bigint>;
+  getPendingNonce?(): Promise<number>;
+  estimateGasPriceWei?(): Promise<bigint>;
+  getReceiptStatus?(txHash: string): Promise<ReceiptStatus>;
 }
+
+const GAS_MARGIN_NUM = 120n;
+const GAS_MARGIN_DEN = 100n;
+const DEFAULT_FALLBACK_GAS_PRICE_WEI = 1_000_000_000n; // 1 gwei on BSC Testnet
 
 /**
  * Production relayer for BNB Smart Chain Testnet (Chain ID 97) powered by @zama-fhe/sdk.
- * Encrypts uint64 amounts with Zama's Node transport, submits gas-sponsored txs as operator,
- * and decrypts balances via authorized operator EIP-712 permits.
+ * Encrypts uint64 amounts with Zama's Node transport, submits gas-sponsored txs as operator
+ * with a +20% gas safety margin, and decrypts balances via authorized operator EIP-712 permits.
  */
 export class ZamaBscRelayer implements VaultRelayer {
   readonly vaultAddress: string;
@@ -96,41 +125,102 @@ export class ZamaBscRelayer implements VaultRelayer {
     };
   }
 
-  async depositConfidential(phoneHash: string, amountUnits: bigint): Promise<ChainTxResult> {
-    const { handle, inputProof } = await this.encryptAmount(amountUnits);
-    const tx = await this.contract.depositConfidential(phoneHash, handle, inputProof);
+  async getPendingNonce(): Promise<number> {
+    return this.provider.getTransactionCount(this.operatorAddress, "pending");
+  }
+
+  async estimateGasPriceWei(): Promise<bigint> {
+    const feeData = await this.provider.getFeeData();
+    const base = feeData.gasPrice ?? DEFAULT_FALLBACK_GAS_PRICE_WEI;
+    return (base * GAS_MARGIN_NUM) / GAS_MARGIN_DEN;
+  }
+
+  async getReceiptStatus(txHash: string): Promise<ReceiptStatus> {
+    const receipt = await this.provider.getTransactionReceipt(txHash);
+    if (!receipt) return "pending";
+    return receipt.status === 1 ? "confirmed" : "reverted";
+  }
+
+  private async buildOverrides(
+    method: string,
+    args: unknown[],
+    opts?: TxSubmitOptions
+  ): Promise<Record<string, unknown>> {
+    const overrides: Record<string, unknown> = {};
+    if (opts?.nonce !== undefined) overrides.nonce = opts.nonce;
+    overrides.gasPrice = opts?.gasPriceWei ?? (await this.estimateGasPriceWei());
+
+    try {
+      const fn = this.contract.getFunction(method);
+      const estimated: bigint = await fn.estimateGas(...args);
+      overrides.gasLimit = (estimated * GAS_MARGIN_NUM) / GAS_MARGIN_DEN;
+    } catch {
+      // Let the RPC estimate if dry-run fails (e.g. pending nonce ahead of confirmed state).
+    }
+    return overrides;
+  }
+
+  private async finalizeTx(tx: ethers.TransactionResponse, opts?: TxSubmitOptions): Promise<ChainTxResult> {
+    if (opts?.waitForConfirmation === false) {
+      return { txHash: tx.hash, pending: true };
+    }
     const receipt = await tx.wait();
-    return { txHash: receipt.hash };
+    return { txHash: receipt?.hash ?? tx.hash, pending: false };
+  }
+
+  async depositConfidential(
+    phoneHash: string,
+    amountUnits: bigint,
+    opts?: TxSubmitOptions
+  ): Promise<ChainTxResult> {
+    const { handle, inputProof } = await this.encryptAmount(amountUnits);
+    const args = [phoneHash, handle, inputProof];
+    const overrides = await this.buildOverrides("depositConfidential", args, opts);
+    const tx = await this.contract.depositConfidential(...args, overrides);
+    return this.finalizeTx(tx, opts);
   }
 
   async transferConfidential(
     fromHash: string,
     toHash: string,
-    amountUnits: bigint
+    amountUnits: bigint,
+    opts?: TxSubmitOptions
   ): Promise<ChainTxResult> {
     const { handle, inputProof } = await this.encryptAmount(amountUnits);
-    const tx = await this.contract.transferConfidential(fromHash, toHash, handle, inputProof);
-    const receipt = await tx.wait();
-    return { txHash: receipt.hash };
+    const args = [fromHash, toHash, handle, inputProof];
+    const overrides = await this.buildOverrides("transferConfidential", args, opts);
+    const tx = await this.contract.transferConfidential(...args, overrides);
+    return this.finalizeTx(tx, opts);
   }
 
-  async setDailyCap(phoneHash: string, capUnits: bigint): Promise<ChainTxResult> {
+  async setDailyCap(
+    phoneHash: string,
+    capUnits: bigint,
+    opts?: TxSubmitOptions
+  ): Promise<ChainTxResult> {
     const { handle, inputProof } = await this.encryptAmount(capUnits);
-    const tx = await this.contract.setDailyCap(phoneHash, handle, inputProof);
-    const receipt = await tx.wait();
-    return { txHash: receipt.hash };
+    const args = [phoneHash, handle, inputProof];
+    const overrides = await this.buildOverrides("setDailyCap", args, opts);
+    const tx = await this.contract.setDailyCap(...args, overrides);
+    return this.finalizeTx(tx, opts);
   }
 
-  async clearDailyCap(phoneHash: string): Promise<ChainTxResult> {
-    const tx = await this.contract.clearDailyCap(phoneHash);
-    const receipt = await tx.wait();
-    return { txHash: receipt.hash };
+  async clearDailyCap(phoneHash: string, opts?: TxSubmitOptions): Promise<ChainTxResult> {
+    const args = [phoneHash];
+    const overrides = await this.buildOverrides("clearDailyCap", args, opts);
+    const tx = await this.contract.clearDailyCap(...args, overrides);
+    return this.finalizeTx(tx, opts);
   }
 
-  async setFrozen(phoneHash: string, frozen: boolean): Promise<ChainTxResult> {
-    const tx = await this.contract.setFrozen(phoneHash, frozen);
-    const receipt = await tx.wait();
-    return { txHash: receipt.hash };
+  async setFrozen(
+    phoneHash: string,
+    frozen: boolean,
+    opts?: TxSubmitOptions
+  ): Promise<ChainTxResult> {
+    const args = [phoneHash, frozen];
+    const overrides = await this.buildOverrides("setFrozen", args, opts);
+    const tx = await this.contract.setFrozen(...args, overrides);
+    return this.finalizeTx(tx, opts);
   }
 
   async isFrozen(phoneHash: string): Promise<boolean> {

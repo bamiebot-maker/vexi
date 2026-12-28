@@ -38,9 +38,8 @@ export class VexiVaultService {
   private readonly rateLimitWindowMs: number;
   private readonly now: () => number;
 
-  // Per-vault async lock prevents concurrent sends from racing on nonce or cap checks.
+  // Per-vault async lock prevents concurrent sends from racing on cap checks within one instance.
   private readonly vaultLocks = new Map<string, Promise<void>>();
-  private readonly rateBuckets = new Map<string, number[]>();
 
   constructor(store: VexiStore, relayer: VaultRelayer, opts: VexiServiceOptions = {}) {
     this.store = store;
@@ -336,6 +335,48 @@ export class VexiVaultService {
     });
   }
 
+  /**
+   * Synchronous guardrail validation for async USSD-to-SMS queued transfers.
+   * Verifies PIN, lockout, persistent rate limit, recipient, whitelist, and on-chain freeze state.
+   */
+  async validateSendForQueue(params: {
+    fromPhone: string;
+    pin: string;
+    to: string;
+    amountUnits: bigint;
+  }): Promise<{
+    user: UserRecord;
+    recipient: { phoneE164: string; phoneHash: string; resolvedViaAlias: string | null };
+  }> {
+    this.assertValidAmount(params.amountUnits);
+    const user = this.authenticateUser(params.fromPhone, params.pin);
+    this.enforceRateLimit(user.phoneHash);
+
+    const recipient = this.resolveRecipient(user.phoneHash, params.to);
+    if (recipient.phoneHash === user.phoneHash) {
+      throw new VexiServiceError("SELF_TRANSFER", "Cannot send funds to your own phone number.");
+    }
+    if (user.whitelistEnabled && !this.store.isWhitelisted(user.phoneHash, recipient.phoneHash)) {
+      throw new VexiServiceError(
+        "NOT_WHITELISTED",
+        "Eldercare whitelist is active. Recipient is not in your trusted contacts."
+      );
+    }
+    if (await this.relayer.isFrozen(user.phoneHash)) {
+      throw new VexiServiceError("VAULT_FROZEN", "Your vault is locked. Unlock before sending.");
+    }
+    if (await this.relayer.isFrozen(recipient.phoneHash)) {
+      throw new VexiServiceError("RECIPIENT_FROZEN", "Recipient vault is currently locked.");
+    }
+    return { user, recipient };
+  }
+
+  validateAccountActionForQueue(rawPhone: string, pin: string): UserRecord {
+    const user = this.authenticateUser(rawPhone, pin);
+    this.enforceRateLimit(user.phoneHash);
+    return user;
+  }
+
   listHistory(rawPhone: string, pin: string): TxRecord[] {
     const user = this.authenticateUser(rawPhone, pin);
     return this.store.listTransactions(user.phoneHash);
@@ -368,14 +409,15 @@ export class VexiVaultService {
   }
 
   private enforceRateLimit(phoneHash: string): void {
-    const nowMs = this.now();
-    const cutoff = nowMs - this.rateLimitWindowMs;
-    const recent = (this.rateBuckets.get(phoneHash) || []).filter((t) => t > cutoff);
-    if (recent.length >= this.rateLimitMax) {
+    const allowed = this.store.consumeRateLimit(
+      `svc:${phoneHash}`,
+      this.rateLimitMax,
+      this.rateLimitWindowMs,
+      this.now()
+    );
+    if (!allowed) {
       throw new VexiServiceError("RATE_LIMITED", "Too many requests. Please wait a minute.");
     }
-    recent.push(nowMs);
-    this.rateBuckets.set(phoneHash, recent);
   }
 
   private assertValidAmount(amountUnits: bigint): void {

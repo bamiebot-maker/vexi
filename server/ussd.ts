@@ -2,6 +2,7 @@ import { computePhoneHash, InvalidPhoneError } from "./identity";
 import { PinLockedError, PinMismatchError } from "./pin";
 import { VexiStore } from "./db";
 import { VexiServiceError, VexiVaultService } from "./vaultService";
+import type { TxQueueWorker } from "./txQueue";
 
 export const CUSDT_DECIMALS = 6;
 export const USSD_SESSION_TTL_MS = 3 * 60 * 1000; // 3 minutes
@@ -64,16 +65,18 @@ const MAIN_MENU =
 export class UssdHandler {
   private readonly store: VexiStore;
   private readonly service: VexiVaultService;
+  private readonly txQueue?: TxQueueWorker;
   private readonly pepper?: string;
   private readonly now: () => number;
 
   constructor(
     store: VexiStore,
     service: VexiVaultService,
-    opts: { pepper?: string; now?: () => number } = {}
+    opts: { pepper?: string; now?: () => number; txQueue?: TxQueueWorker } = {}
   ) {
     this.store = store;
     this.service = service;
+    this.txQueue = opts.txQueue;
     this.pepper = opts.pepper;
     this.now = opts.now ?? (() => Date.now());
   }
@@ -201,6 +204,27 @@ export class UssdHandler {
     }
 
     const pin = steps[4];
+    if (this.txQueue) {
+      const { user, recipient: validatedRecipient } = await this.service.validateSendForQueue({
+        fromPhone: phoneNumber,
+        pin,
+        to: recipientRaw,
+        amountUnits,
+      });
+      this.txQueue.enqueue({
+        idempotencyKey: `ussd-send:${sessionId}`,
+        kind: "transfer",
+        fromHash: user.phoneHash,
+        toHash: validatedRecipient.phoneHash,
+        amountUnits,
+        notifyPhone: user.phoneE164,
+        notifyLabel: label,
+      });
+      const reply = `END Processing transfer of ${formatUsdt(amountUnits)} cUSDT to ${label}. You will receive an SMS confirmation shortly.`;
+      this.completeSession(sessionId, phoneHash, reply);
+      return reply;
+    }
+
     const res = await this.service.send({
       fromPhone: phoneNumber,
       pin,
@@ -256,6 +280,19 @@ export class UssdHandler {
       return `CON Set daily cap to ${formatUsdt(capUnits)} cUSDT.\nEnter your 4-digit PIN:\n0. Back\n00. Cancel`;
     }
     const pin = steps[2];
+    if (this.txQueue) {
+      const user = this.service.validateAccountActionForQueue(phoneNumber, pin);
+      this.txQueue.enqueue({
+        idempotencyKey: `ussd-cap:${sessionId}`,
+        kind: "set_cap",
+        fromHash: user.phoneHash,
+        amountUnits: capUnits,
+        notifyPhone: user.phoneE164,
+      });
+      const reply = `END Processing daily cap update to ${formatUsdt(capUnits)} cUSDT. You will receive an SMS confirmation shortly.`;
+      this.completeSession(sessionId, user.phoneHash, reply);
+      return reply;
+    }
     await this.service.setDailyCap({
       phone: phoneNumber,
       pin,
@@ -282,6 +319,18 @@ export class UssdHandler {
       return `CON Enter your 4-digit PIN to ${locking ? "LOCK" : "UNLOCK"} vault:\n0. Back\n00. Cancel`;
     }
     const pin = steps[2];
+    if (this.txQueue) {
+      const user = this.service.validateAccountActionForQueue(phoneNumber, pin);
+      this.txQueue.enqueue({
+        idempotencyKey: `ussd-${locking ? "lock" : "unlock"}:${sessionId}`,
+        kind: locking ? "lock" : "unlock",
+        fromHash: user.phoneHash,
+        notifyPhone: user.phoneE164,
+      });
+      const reply = `END Processing vault ${locking ? "lock" : "unlock"}. You will receive an SMS confirmation shortly.`;
+      this.completeSession(sessionId, user.phoneHash, reply);
+      return reply;
+    }
     if (locking) {
       await this.service.lockVault({
         phone: phoneNumber,
