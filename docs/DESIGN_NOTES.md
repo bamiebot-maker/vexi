@@ -88,3 +88,17 @@ We explicitly document this in our README and pitch so we never falsely claim "t
 - **Prompt-injection immune:** Even if hostile text is injected into an SMS, the LLM can only output a Zod-validated intent (`send | balance | cap | lock | unlock`) which ALWAYS requires a separate human PIN reply after seeing the exact parsed recipient & amount.
 - **Zero PIN persistence:** PINs are never stored in `sessions`, never echoed back in SMS/USSD replies, and never written to server logs.
 - **Honest limitation:** SMS itself is still cleartext on the telecom radio/SS7 layer and visible in the phone's Sent folder until deleted. Users should delete PIN SMS replies on shared phones, and `VexiVault.sol`'s on-chain daily cap + `LOCK` kill-switch cap worst-case exposure.
+
+---
+
+## 7. Multi-Instance Persistence & Async USSD Settlement (Production Architecture)
+
+### Why SQLite (Local) + Postgres (Production) Without Redis
+- Vexi's throughput is telecom-paced (USSD/SMS requests per second, not 100k RPS HFT). Adding Redis introduces a second stateful cluster to operate, back up, and secure with no real benefit at this scale.
+- Storing `rate_limits`, `sessions`, `users` (PIN lockout counters), and `tx_queue` inside the same transactional SQL database (SQLite in `WAL` mode locally; Postgres via `DATABASE_URL` in production) gives **atomic multi-instance consistency** (`UNIQUE` constraints on `idempotency_key`, transactional row claiming, shared sliding-window rate limits) with a single operational dependency.
+
+### Why USSD Uses Async Execution + Outbound SMS Confirmation
+- Africa's Talking USSD hops time out at ~5–10 seconds, whereas BSC Testnet FHEVM transactions (FHE proof generation + block inclusion + confirmation) can take 4–15 seconds.
+- On the final PIN step of a state-changing USSD operation (`Send`, `Set Daily Cap`, `Lock`, `Unlock`), Vexi validates PIN, freeze state, whitelist, and idempotency synchronously (<20ms), persists a `pending` row in `tx_queue`, and immediately returns `END Processing your request... You will receive an SMS confirmation shortly.`
+- The background `TxQueueWorker` submits the transaction with monotonic nonce tracking, +20% gas safety margin, exponential backoff retries, and stuck-tx gas bump replacement, then sends the short plain SMS receipt via Africa's Talking once confirmed (or failed).
+- **Crash safety:** If the server restarts while a job is `pending` or `submitted`, the queue worker reclaims unfinished jobs on startup using the exact same `idempotency_key`, preventing lost transfers and double-spends.

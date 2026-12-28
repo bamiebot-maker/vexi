@@ -77,7 +77,7 @@ BSC Testnet (`bsc_testnet`, Chain ID `97`) is officially live in `zama-ai/protoc
 - **Encoding:** `application/x-www-form-urlencoded` (Express `express.urlencoded({ extended: false })`).
 - **Fields:** `sessionId`, `serviceCode`, `phoneNumber` (E.164), `text` (`*`-delimited cumulative input history: `""` on initial dial, then `"1"`, `"1*Mama"`, `"1*Mama*25"`, etc.), optional `networkCode`.
 - **Response:** `Content-Type: text/plain`, body MUST start with `CON ` (keep session open) or `END ` (close session).
-- **Timeouts & Limits:** Telco gateways abort individual USSD hops after ~5–10s and expire idle sessions after ~60–180s. Because BSC Testnet FHE transactions take ~3–6s, Vexi keeps all menu navigation steps instantaneous (<10ms) and only submits the on-chain tx on the final PIN confirmation hop.
+- **Timeouts & Limits:** Telco gateways abort individual USSD hops after ~5–10s (often 5s on MTN/Airtel Nigeria via Africa's Talking) and expire idle sessions after ~60–180s. Because BSC Testnet FHE transactions + Zama coprocessor encryption can exceed 5–10s under load, Vexi validates PIN/guardrails synchronously (<50ms), enqueues the transaction into persistent `tx_queue`, responds immediately with `END Processing... You will receive an SMS confirmation shortly.`, and delivers the confirmed tx reference via outbound SMS.
 
 ### Incoming SMS Callback (`POST /api/sms`)
 - **Encoding:** `application/x-www-form-urlencoded` (we also accept `application/json` for direct API callers/tests).
