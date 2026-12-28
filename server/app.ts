@@ -1,0 +1,112 @@
+import crypto from "node:crypto";
+import express, { type Express, type NextFunction, type Request, type Response } from "express";
+import { VexiStore } from "./db";
+import { VexiVaultService } from "./vaultService";
+import { UssdHandler } from "./ussd";
+import { SmsAgent, type LlmFallbackParser } from "./sms";
+
+export interface VexiAppOptions {
+  store: VexiStore;
+  service: VexiVaultService;
+  pepper?: string;
+  webhookSecret?: string;
+  rateLimitMax?: number;
+  rateLimitWindowMs?: number;
+  now?: () => number;
+  llmParser?: LlmFallbackParser;
+}
+
+function timingSafeMatch(provided: string, expected: string): boolean {
+  const a = Buffer.from(provided, "utf8");
+  const b = Buffer.from(expected, "utf8");
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+export function createVexiApp(opts: VexiAppOptions): Express {
+  const app = express();
+  app.use(express.urlencoded({ extended: false }));
+  app.use(express.json({ limit: "64kb" }));
+
+  const now = opts.now ?? (() => Date.now());
+  const webhookSecret = (opts.webhookSecret ?? process.env.VEXI_WEBHOOK_SECRET ?? "").trim();
+  const rateLimitMax = opts.rateLimitMax ?? 20;
+  const rateLimitWindowMs = opts.rateLimitWindowMs ?? 60_000;
+  const phoneBuckets = new Map<string, number[]>();
+
+  const ussd = new UssdHandler(opts.store, opts.service, { pepper: opts.pepper, now });
+  const sms = new SmsAgent(opts.store, opts.service, {
+    pepper: opts.pepper,
+    now,
+    llmParser: opts.llmParser,
+  });
+
+  function verifyWebhookSource(req: Request, res: Response, next: NextFunction): void {
+    if (!webhookSecret) return next();
+    const headerVal = String(req.headers["x-vexi-webhook-secret"] || "").trim();
+    const queryVal = typeof req.query.token === "string" ? req.query.token.trim() : "";
+    const provided = headerVal || queryVal;
+
+    if (!provided || !timingSafeMatch(provided, webhookSecret)) {
+      res.status(401).json({ error: "Unauthorized webhook source" });
+      return;
+    }
+    next();
+  }
+
+  function checkPhoneRateLimit(rawPhone: string): boolean {
+    const key = (rawPhone || "unknown").trim();
+    const nowMs = now();
+    const cutoff = nowMs - rateLimitWindowMs;
+    const recent = (phoneBuckets.get(key) || []).filter((t) => t > cutoff);
+    if (recent.length >= rateLimitMax) return false;
+    recent.push(nowMs);
+    phoneBuckets.set(key, recent);
+    return true;
+  }
+
+  app.get("/api/health", (_req, res) => {
+    res.json({
+      ok: true,
+      service: "vexi-backend",
+      webhookAuthEnabled: Boolean(webhookSecret),
+      timestamp: new Date(now()).toISOString(),
+    });
+  });
+
+  // Africa's Talking USSD webhook (application/x-www-form-urlencoded -> text/plain CON/END)
+  app.post("/api/ussd", verifyWebhookSource, async (req, res) => {
+    const phoneNumber = String(req.body?.phoneNumber || "");
+    if (!checkPhoneRateLimit(phoneNumber)) {
+      res.status(429).type("text/plain").send("END Too many requests. Please wait a minute.");
+      return;
+    }
+
+    const reply = await ussd.handle({
+      sessionId: String(req.body?.sessionId || ""),
+      phoneNumber,
+      text: String(req.body?.text ?? ""),
+      serviceCode: req.body?.serviceCode ? String(req.body.serviceCode) : undefined,
+      networkCode: req.body?.networkCode ? String(req.body.networkCode) : undefined,
+    });
+    res.status(200).type("text/plain").send(reply);
+  });
+
+  // Africa's Talking incoming SMS webhook (form-urlencoded or JSON)
+  app.post("/api/sms", verifyWebhookSource, async (req, res) => {
+    const from = String(req.body?.from || "");
+    if (!checkPhoneRateLimit(from)) {
+      res.status(429).json({ reply: "Too many SMS requests. Please wait a minute.", duplicate: false });
+      return;
+    }
+
+    const text = String(req.body?.text ?? req.body?.message ?? "");
+    const id = req.body?.id ? String(req.body.id) : undefined;
+    const to = req.body?.to ? String(req.body.to) : req.body?.recipient ? String(req.body.recipient) : undefined;
+
+    const result = await sms.handle({ from, text, id, to });
+    res.status(200).json(result);
+  });
+
+  return app;
+}
