@@ -1,6 +1,7 @@
 import * as dotenv from "dotenv";
 import { loadConfig } from "./config";
 import { createLogger } from "./logger";
+import { VexiMetrics } from "./metrics";
 import { VexiStore } from "./db";
 import { ZamaBscRelayer } from "./zamaRelayer";
 import { AfricasTalkingSmsNotifier } from "./smsNotifier";
@@ -11,6 +12,7 @@ import { createVexiApp } from "./app";
 dotenv.config();
 
 const logger = createLogger();
+const metrics = new VexiMetrics();
 const config = loadConfig(process.env);
 
 const store = new VexiStore(config.VEXI_DB_PATH, {
@@ -32,6 +34,7 @@ const txQueue = new TxQueueWorker({
   relayer,
   notifier,
   logger,
+  metrics,
   pollMs: config.TX_QUEUE_POLL_MS,
   stuckTimeoutMs: config.TX_STUCK_TIMEOUT_MS,
 });
@@ -43,6 +46,7 @@ const app = createVexiApp({
   service,
   txQueue,
   logger,
+  metrics,
   pepper: config.VEXI_PHONE_PEPPER,
   webhookSecret: config.VEXI_WEBHOOK_SECRET,
   isShuttingDown: () => shuttingDown,

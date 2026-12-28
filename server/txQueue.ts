@@ -1,5 +1,6 @@
 import { VexiStore, type TxKind, type TxQueueRecord } from "./db";
 import type { Logger } from "./logger";
+import type { VexiMetrics } from "./metrics";
 import type { SmsNotifier } from "./smsNotifier";
 import type { ChainTxResult, TxSubmitOptions, VaultRelayer } from "./zamaRelayer";
 
@@ -8,6 +9,7 @@ export interface TxQueueOptions {
   relayer: VaultRelayer;
   notifier?: SmsNotifier;
   logger?: Logger;
+  metrics?: VexiMetrics;
   pollMs?: number;
   stuckTimeoutMs?: number;
   baseRetryMs?: number;
@@ -43,6 +45,7 @@ export class TxQueueWorker {
   private readonly relayer: VaultRelayer;
   private readonly notifier?: SmsNotifier;
   private readonly logger?: Logger;
+  private readonly metrics?: VexiMetrics;
   private readonly pollMs: number;
   private readonly stuckTimeoutMs: number;
   private readonly baseRetryMs: number;
@@ -59,6 +62,7 @@ export class TxQueueWorker {
     this.relayer = opts.relayer;
     this.notifier = opts.notifier;
     this.logger = opts.logger;
+    this.metrics = opts.metrics;
     this.pollMs = opts.pollMs ?? 500;
     this.stuckTimeoutMs = opts.stuckTimeoutMs ?? 30_000;
     this.baseRetryMs = opts.baseRetryMs ?? 1_000;
@@ -169,10 +173,14 @@ export class TxQueueWorker {
       this.nextNonce = nonce + 1;
 
       this.store.markTxSubmitted(job.id, nonce, gasPriceWei.toString(), res.txHash, nowMs, this.pollMs);
+      this.metrics?.incTxSubmitted();
       this.logger?.info("tx_submitted", { jobId: job.id, kind: job.kind, nonce, txHash: res.txHash });
 
       if (!res.pending) {
-        this.store.markTxConfirmed(job.id, res.txHash, this.now());
+        const confirmedAt = this.now();
+        this.store.markTxConfirmed(job.id, res.txHash, confirmedAt);
+        const createdMs = Date.parse(job.createdAt);
+        this.metrics?.incTxConfirmed(Number.isFinite(createdMs) ? Math.max(0, confirmedAt - createdMs) : 0);
         this.logger?.info("tx_confirmed", { jobId: job.id, kind: job.kind, txHash: res.txHash });
         await this.notifySuccess(job, res.txHash);
       }
@@ -182,11 +190,13 @@ export class TxQueueWorker {
       const errMsg = err instanceof Error ? err.message : String(err);
       if (job.attempts >= job.maxAttempts) {
         this.store.markTxFailed(job.id, errMsg, this.now());
+        this.metrics?.incTxFailed();
         this.logger?.error("tx_failed", { jobId: job.id, kind: job.kind, attempts: job.attempts });
         await this.notifyFailure(job);
       } else {
         const delayMs = this.baseRetryMs * Math.pow(2, Math.max(0, job.attempts - 1));
         this.store.markTxRetry(job.id, this.now() + delayMs, errMsg, this.now(), true);
+        this.metrics?.incTxRetried();
         this.logger?.warn("tx_retry_scheduled", {
           jobId: job.id,
           kind: job.kind,
@@ -204,6 +214,8 @@ export class TxQueueWorker {
 
     if (status === "confirmed") {
       this.store.markTxConfirmed(job.id, job.txHash!, nowMs);
+      const createdMs = Date.parse(job.createdAt);
+      this.metrics?.incTxConfirmed(Number.isFinite(createdMs) ? Math.max(0, nowMs - createdMs) : 0);
       this.logger?.info("tx_recovered_confirmed", { jobId: job.id, txHash: job.txHash });
       await this.notifySuccess(job, job.txHash!);
       return;
@@ -211,6 +223,7 @@ export class TxQueueWorker {
 
     if (status === "reverted") {
       this.store.markTxFailed(job.id, "Transaction reverted on-chain", nowMs);
+      this.metrics?.incTxFailed();
       this.logger?.error("tx_reverted", { jobId: job.id, txHash: job.txHash });
       await this.notifyFailure(job);
       return;
@@ -234,13 +247,17 @@ export class TxQueueWorker {
           nowMs,
           this.pollMs
         );
+        this.metrics?.incTxReplaced();
         this.logger?.warn("tx_stuck_replaced", {
           jobId: job.id,
           nonce: job.nonce,
           txHash: res.txHash,
         });
         if (!res.pending) {
-          this.store.markTxConfirmed(job.id, res.txHash, this.now());
+          const confirmedAt = this.now();
+          this.store.markTxConfirmed(job.id, res.txHash, confirmedAt);
+          const createdMs = Date.parse(job.createdAt);
+          this.metrics?.incTxConfirmed(Number.isFinite(createdMs) ? Math.max(0, confirmedAt - createdMs) : 0);
           await this.notifySuccess(job, res.txHash);
         }
       } catch (err) {
