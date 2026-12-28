@@ -1,0 +1,10 @@
+node_modules
+.env
+data
+backups
+artifacts
+cache
+typechain-types
+.git
+test
+docs

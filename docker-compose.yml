@@ -1,0 +1,40 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: vexi
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-vexi_dev_password}
+      POSTGRES_DB: vexi
+    volumes:
+      - vexi_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vexi -d vexi"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 4300
+      DATABASE_URL: postgres://vexi:${POSTGRES_PASSWORD:-vexi_dev_password}@postgres:5432/vexi
+      VEXI_DB_PATH: /app/data/vexi.sqlite
+    ports:
+      - "4300:4300"
+    volumes:
+      - vexi_data:/app/data
+      - vexi_backups:/app/backups
+
+volumes:
+  vexi_pgdata:
+  vexi_data:
+  vexi_backups:
