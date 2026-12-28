@@ -38,17 +38,21 @@ export function assertValidPinFormat(pin: string): void {
   }
 }
 
+const SCRYPT_OPTS = { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
+
 export function hashPin(pin: string): { salt: string; hash: string } {
   assertValidPinFormat(pin);
   const salt = crypto.randomBytes(16).toString("hex");
-  const derived = crypto.scryptSync(pin, salt, 32, { N: 16384, r: 8, p: 1 });
+  const derived = crypto.scryptSync(pin, salt, 32, SCRYPT_OPTS);
   return { salt, hash: derived.toString("hex") };
 }
 
 export function verifyPinHash(pin: string, salt: string, expectedHashHex: string): boolean {
-  if (typeof pin !== "string" || !/^\d{4}$/.test(pin)) return false;
-  const derived = crypto.scryptSync(pin, salt, 32, { N: 16384, r: 8, p: 1 });
+  const validFormat = typeof pin === "string" && /^\d{4}$/.test(pin);
+  // Always run scrypt even on malformed input to avoid fast-return timing side channels.
+  const input = validFormat ? pin : "0000";
+  const derived = crypto.scryptSync(input, salt, 32, SCRYPT_OPTS);
   const expected = Buffer.from(expectedHashHex, "hex");
-  if (derived.length !== expected.length) return false;
+  if (!validFormat || derived.length !== expected.length) return false;
   return crypto.timingSafeEqual(derived, expected);
 }

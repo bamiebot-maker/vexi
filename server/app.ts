@@ -24,9 +24,9 @@ export interface VexiAppOptions {
 }
 
 function timingSafeMatch(provided: string, expected: string): boolean {
-  const a = Buffer.from(provided, "utf8");
-  const b = Buffer.from(expected, "utf8");
-  if (a.length !== b.length) return false;
+  // Hash both values to 32 bytes so comparison is constant-time regardless of secret length.
+  const a = crypto.createHash("sha256").update(provided, "utf8").digest();
+  const b = crypto.createHash("sha256").update(expected, "utf8").digest();
   return crypto.timingSafeEqual(a, b);
 }
 

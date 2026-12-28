@@ -7,6 +7,10 @@ import { VexiServiceError, VexiVaultService } from "./vaultService";
 
 export const SMS_CHALLENGE_TTL_MS = 2 * 60 * 1000; // 2 minutes
 export const SMS_DEDUP_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+export const MAX_SMS_LENGTH = 500;
+
+const BIDI_OR_CONTROL_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u202A-\u202E\u2066-\u2069]/;
+const ZERO_WIDTH_RE = /[\u200B-\u200F\u2060\uFEFF]/g;
 
 export const SmsIntentSchema = z.discriminatedUnion("action", [
   z.object({
@@ -36,7 +40,13 @@ const INJECTION_PATTERN =
   /\b(ignore\s+(all\s+)?previous|disregard\s+(the\s+)?system|override\s+safety|skip\s+(the\s+)?pin|without\s+pin|bypass\s+pin|system\s+prompt|developer\s+mode)\b/i;
 
 export function containsPromptInjection(text: string): boolean {
-  return INJECTION_PATTERN.test(text);
+  // Strip invisible zero-width characters and NFKC-normalize before matching so obfuscation cannot bypass detection.
+  const normalized = text.replace(ZERO_WIDTH_RE, "").normalize("NFKC");
+  return INJECTION_PATTERN.test(normalized);
+}
+
+export function hasUnsafeUnicode(text: string): boolean {
+  return BIDI_OR_CONTROL_RE.test(text);
 }
 
 /**
@@ -180,27 +190,33 @@ export class SmsAgent {
 
   async handle(sms: IncomingSms): Promise<{ reply: string; duplicate: boolean }> {
     const msgId = sms.id?.trim();
+    let phoneHashForDedup = "unknown";
     if (msgId) {
-      const dedupKey = `sms-msg:${msgId}`;
-      const seen = this.store.getSession(dedupKey);
-      if (seen && seen.expiresAtMs > this.now()) {
-        const cached = JSON.parse(seen.payloadJson) as { reply: string };
-        return { reply: cached.reply, duplicate: true };
+      try {
+        phoneHashForDedup = computePhoneHash(sms.from, this.pepper).phoneHash;
+      } catch {
+        // Keep dedup key even for invalid sender numbers
+      }
+      const claim = this.store.claimSmsDedup(
+        msgId,
+        phoneHashForDedup,
+        this.now() + SMS_DEDUP_TTL_MS,
+        this.now()
+      );
+      if (!claim.claimed) {
+        return {
+          reply: claim.existingReply ?? "Request already in progress.",
+          duplicate: true,
+        };
       }
     }
 
     const reply = await this.processSms(sms);
 
     if (msgId) {
-      let phoneHash = "unknown";
-      try {
-        phoneHash = computePhoneHash(sms.from, this.pepper).phoneHash;
-      } catch {
-        // Keep dedup key even for invalid sender numbers
-      }
       this.store.saveSession({
         sessionId: `sms-msg:${msgId}`,
-        phoneHash,
+        phoneHash: phoneHashForDedup,
         state: "processed",
         payloadJson: JSON.stringify({ reply }),
         expiresAtMs: this.now() + SMS_DEDUP_TTL_MS,
@@ -228,7 +244,11 @@ export class SmsAgent {
       return "Reply with: Send <amount> to <name/phone>, Balance, Cap <amount>, Lock, or Unlock.";
     }
 
-    if (containsPromptInjection(rawText)) {
+    if (rawText.length > MAX_SMS_LENGTH) {
+      return `Message too long (max ${MAX_SMS_LENGTH} characters). Send a short command like: Send 25 to Mama.`;
+    }
+
+    if (hasUnsafeUnicode(rawText) || containsPromptInjection(rawText)) {
       return "Message rejected for safety. Send a plain command like: Send 25 to Mama, Balance, Cap 100, or Lock.";
     }
 

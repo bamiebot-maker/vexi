@@ -13,7 +13,9 @@ dotenv.config();
 const logger = createLogger();
 const config = loadConfig(process.env);
 
-const store = new VexiStore(config.VEXI_DB_PATH);
+const store = new VexiStore(config.VEXI_DB_PATH, {
+  encryptionKey: config.VEXI_PHONE_PEPPER,
+});
 const relayer = new ZamaBscRelayer({
   rpcUrl: config.BSC_TESTNET_RPC_URL,
   privateKey: config.BSC_TESTNET_PRIVATE_KEY,

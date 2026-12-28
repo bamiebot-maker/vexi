@@ -80,19 +80,28 @@ export interface AppliedMigration {
   appliedAt: string;
 }
 
+export interface VexiStoreOptions {
+  /** Optional 32-byte hex secret used to derive an AES-256-GCM key for encrypting phone fields at rest. */
+  encryptionKey?: string;
+}
+
 /**
  * SQLite persistence using Node's built-in node:sqlite (Postgres-compatible schema).
  * Uses WAL mode + busy_timeout so multiple server instances can safely share one DB file.
- * Deliberately never stores plaintext balances or PINs; clears transient tx_queue amounts
- * immediately upon confirmation or failure.
+ * Deliberately never stores plaintext balances or PINs; encrypts phone fields at rest when
+ * encryptionKey is provided, and clears transient tx_queue amounts upon completion.
  */
 export class VexiStore {
   private readonly db: DatabaseSync;
+  private readonly fieldKey: Buffer | null;
 
-  constructor(dbPath = process.env.VEXI_DB_PATH || "./data/vexi.sqlite") {
+  constructor(dbPath = process.env.VEXI_DB_PATH || "./data/vexi.sqlite", opts: VexiStoreOptions = {}) {
     if (dbPath !== ":memory:") {
       fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
     }
+    this.fieldKey = opts.encryptionKey
+      ? crypto.createHash("sha256").update(`vexi-db-field-key:${opts.encryptionKey}`).digest()
+      : null;
     this.db = new DatabaseSync(dbPath);
     if (dbPath !== ":memory:") {
       this.db.exec("PRAGMA journal_mode = WAL;");
@@ -100,6 +109,29 @@ export class VexiStore {
     }
     this.db.exec("PRAGMA foreign_keys = ON;");
     this.runMigrations();
+  }
+
+  private encryptField(plain: string): string {
+    if (!this.fieldKey) return plain;
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv("aes-256-gcm", this.fieldKey, iv);
+    const ct = Buffer.concat([cipher.update(plain, "utf8"), cipher.final()]);
+    const tag = cipher.getAuthTag();
+    return `enc:${iv.toString("hex")}:${tag.toString("hex")}:${ct.toString("hex")}`;
+  }
+
+  private decryptField(stored: string): string {
+    if (!stored.startsWith("enc:")) return stored;
+    if (!this.fieldKey) {
+      throw new Error("Encrypted DB field encountered without encryptionKey.");
+    }
+    const parts = stored.split(":");
+    if (parts.length !== 4) throw new Error("Malformed encrypted DB field.");
+    const [, ivHex, tagHex, ctHex] = parts;
+    const decipher = crypto.createDecipheriv("aes-256-gcm", this.fieldKey, Buffer.from(ivHex, "hex"));
+    decipher.setAuthTag(Buffer.from(tagHex, "hex"));
+    const plain = Buffer.concat([decipher.update(Buffer.from(ctHex, "hex")), decipher.final()]);
+    return plain.toString("utf8");
   }
 
   runMigrations(): void {
@@ -199,7 +231,7 @@ export class VexiStore {
         `INSERT INTO users (phone_hash, phone_e164, pin_salt, pin_hash, failed_pin_attempts, locked_until_ms, whitelist_enabled, created_at)
          VALUES (?, ?, ?, ?, 0, 0, 0, ?)`
       )
-      .run(user.phoneHash, user.phoneE164, user.pinSalt, user.pinHash, now);
+      .run(user.phoneHash, this.encryptField(user.phoneE164), user.pinSalt, user.pinHash, now);
     return this.getUserByHash(user.phoneHash)!;
   }
 
@@ -210,7 +242,7 @@ export class VexiStore {
     if (!row) return null;
     return {
       phoneHash: String(row.phone_hash),
-      phoneE164: String(row.phone_e164),
+      phoneE164: this.decryptField(String(row.phone_e164)),
       pinSalt: String(row.pin_salt),
       pinHash: String(row.pin_hash),
       failedPinAttempts: Number(row.failed_pin_attempts),
@@ -246,7 +278,7 @@ export class VexiStore {
         record.ownerHash,
         record.aliasLower,
         record.displayAlias,
-        record.targetPhoneE164,
+        this.encryptField(record.targetPhoneE164),
         record.targetHash
       );
   }
@@ -260,7 +292,7 @@ export class VexiStore {
       ownerHash: String(row.owner_hash),
       aliasLower: String(row.alias_lower),
       displayAlias: String(row.display_alias),
-      targetPhoneE164: String(row.target_phone_e164),
+      targetPhoneE164: this.decryptField(String(row.target_phone_e164)),
       targetHash: String(row.target_hash),
     };
   }
@@ -273,7 +305,7 @@ export class VexiStore {
       ownerHash: String(row.owner_hash),
       aliasLower: String(row.alias_lower),
       displayAlias: String(row.display_alias),
-      targetPhoneE164: String(row.target_phone_e164),
+      targetPhoneE164: this.decryptField(String(row.target_phone_e164)),
       targetHash: String(row.target_hash),
     }));
   }
@@ -349,6 +381,50 @@ export class VexiStore {
 
   deleteSession(sessionId: string): void {
     this.db.prepare(`DELETE FROM sessions WHERE session_id = ?`).run(sessionId);
+  }
+
+  /**
+   * Atomically claims an SMS message ID for deduplication across concurrent deliveries/instances.
+   */
+  claimSmsDedup(
+    msgId: string,
+    phoneHash: string,
+    expiresAtMs: number,
+    nowMs: number
+  ): { claimed: boolean; existingReply: string | null } {
+    const key = `sms-msg:${msgId}`;
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      const existing = this.db
+        .prepare(`SELECT state, payload_json, expires_at_ms FROM sessions WHERE session_id = ?`)
+        .get(key) as { state?: string; payload_json?: string; expires_at_ms?: number } | undefined;
+
+      if (existing && Number(existing.expires_at_ms) > nowMs) {
+        this.db.exec("COMMIT;");
+        if (existing.state === "processed" && existing.payload_json) {
+          const parsed = JSON.parse(existing.payload_json) as { reply?: string };
+          return { claimed: false, existingReply: parsed.reply ?? null };
+        }
+        return { claimed: false, existingReply: null };
+      }
+
+      this.db
+        .prepare(
+          `INSERT INTO sessions (session_id, phone_hash, state, payload_json, expires_at_ms)
+           VALUES (?, ?, 'processing', '{}', ?)
+           ON CONFLICT(session_id) DO UPDATE SET
+             phone_hash = excluded.phone_hash,
+             state = 'processing',
+             payload_json = '{}',
+             expires_at_ms = excluded.expires_at_ms`
+        )
+        .run(key, phoneHash, expiresAtMs);
+      this.db.exec("COMMIT;");
+      return { claimed: true, existingReply: null };
+    } catch (err) {
+      this.db.exec("ROLLBACK;");
+      throw err;
+    }
   }
 
   getTxByIdempotencyKey(idempotencyKey: string): TxRecord | null {
