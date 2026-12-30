@@ -99,7 +99,7 @@ function authError(status: number): ApiError {
   if (status === 401) {
     return new ApiError(
       "unauthorized",
-      "The local proxy could not authenticate to the Vexi backend (401). Check VEXI_WEBHOOK_SECRET.",
+      "The proxy could not authenticate to the Vexi backend (401). Check server-side webhook secret config.",
       401
     );
   }

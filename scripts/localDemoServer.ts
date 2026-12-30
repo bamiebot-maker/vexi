@@ -34,8 +34,9 @@ const READ_ONLY_RPC_METHODS = new Set([
 ]);
 
 class ConsoleNotifier implements SmsNotifier {
-  async sendSms(to: string, message: string): Promise<void> {
-    console.log(`[local demo] outbound SMS -> ${to}: ${message}`);
+  async sendSms(_to: string, _message: string): Promise<void> {
+    // Redact recipient phone and message body so no PII or amounts appear in logs.
+    console.log("[local demo] outbound SMS dispatched (recipient and body redacted)");
   }
 }
 

@@ -10,6 +10,7 @@ import {
   type ReadyResponse,
 } from "../lib/api";
 import { chainConfig } from "../lib/config";
+import { shortenHex } from "../lib/format";
 
 interface BackendStatus {
   state: "loading" | "online" | "not-ready" | "offline";
@@ -123,6 +124,24 @@ function BackendStatusBar() {
           </span>
         ) : null}
         <span className="statusbar-data statusbar-mode mono">chain: {chainConfig.label}</span>
+        {chainConfig.vaultAddress ? (
+          chainConfig.explorerBase ? (
+            <a
+              className="statusbar-data mono"
+              href={`${chainConfig.explorerBase}/address/${chainConfig.vaultAddress}`}
+              target="_blank"
+              rel="noreferrer"
+            >
+              vault: {shortenHex(chainConfig.vaultAddress, 8, 6)} ↗
+            </a>
+          ) : (
+            <span className="statusbar-data mono" title={chainConfig.vaultAddress}>
+              vault: {shortenHex(chainConfig.vaultAddress, 8, 6)}
+            </span>
+          )
+        ) : (
+          <span className="statusbar-data statusbar-warn mono">vault: not deployed yet</span>
+        )}
       </div>
     </div>
   );

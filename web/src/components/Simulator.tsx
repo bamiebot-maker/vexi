@@ -42,8 +42,9 @@ const PERSONAS: Persona[] = [
   {
     id: "attacker",
     name: "SIM-Swapper",
-    role: "Unregistered number",
-    phone: "+2348099998888",
+    role: "Hijacked Ada's SIM · no PIN (drain target +2348099998888)",
+    phone: "+2348011112222",
+    aliasHint: "attacker target → +2348099998888",
   },
 ];
 

@@ -4,6 +4,7 @@ import { chainConfig } from "../lib/config";
 import {
   VAULT_ABI,
   categoryForEvent,
+  computePrivacyBadges,
   handleReadsForEvent,
   stringifyArg,
   vaultInterface,
@@ -28,6 +29,7 @@ interface ObservedEvent {
   name: string;
   category: EventCategory;
   txHash: string;
+  txStatus: "SUCCESS (1)" | "REVERTED (0)" | "UNKNOWN";
   blockNumber: number;
   logIndex: number;
   timestamp: number | null;
@@ -131,6 +133,7 @@ export function Observer() {
   const [snapshot, setSnapshot] = useState<Snapshot>(initialSnapshot);
   const [reloadKey, setReloadKey] = useState(0);
   const handleCache = useRef<Map<string, string | null>>(new Map());
+  const receiptCache = useRef<Map<string, "SUCCESS (1)" | "REVERTED (0)" | "UNKNOWN">>(new Map());
 
   useEffect(() => {
     if (!chainConfig.configured || !chainConfig.mode || !chainConfig.chainId) return;
@@ -205,8 +208,14 @@ export function Observer() {
           withTimeout(contract.operator() as Promise<string>, 8000, "Contract read timed out."),
         ]);
 
+        // Public BSC Testnet RPC rejects eth_getLogs ranges >5,000 blocks; bound the query window.
+        const fromBlock =
+          chainConfig.mode === "bscTestnet"
+            ? Math.max(chainConfig.deploymentBlock, Math.max(0, blockNumber - 4000))
+            : chainConfig.deploymentBlock;
+
         const logs = await withTimeout(
-          provider.getLogs({ address, fromBlock: chainConfig.deploymentBlock, toBlock: "latest" }),
+          provider.getLogs({ address, fromBlock, toBlock: "latest" }),
           12000,
           "Event log request timed out."
         );
@@ -226,6 +235,30 @@ export function Observer() {
               blockTimes.set(blockNo, block ? Number(block.timestamp) : null);
             } catch {
               blockTimes.set(blockNo, null);
+            }
+          })
+        );
+
+        const uniqueTxHashes = Array.from(new Set(parsed.map((item) => item.log.transactionHash)));
+        await Promise.all(
+          uniqueTxHashes.map(async (txHash) => {
+            const key = `${chainId}:${txHash}`;
+            if (receiptCache.current.has(key)) return;
+            try {
+              const receipt = await withTimeout(
+                provider!.getTransactionReceipt(txHash),
+                6000,
+                "Receipt request timed out."
+              );
+              const status =
+                receipt?.status === 1
+                  ? "SUCCESS (1)"
+                  : receipt?.status === 0
+                    ? "REVERTED (0)"
+                    : "UNKNOWN";
+              receiptCache.current.set(key, status);
+            } catch {
+              receiptCache.current.set(key, "UNKNOWN");
             }
           })
         );
@@ -259,6 +292,7 @@ export function Observer() {
               name: item.name,
               category: item.category,
               txHash: item.log.transactionHash,
+              txStatus: receiptCache.current.get(`${chainId}:${item.log.transactionHash}`) ?? "UNKNOWN",
               blockNumber: item.log.blockNumber,
               logIndex: item.log.index,
               timestamp: blockTimes.get(item.log.blockNumber) ?? null,
@@ -431,12 +465,12 @@ export function Observer() {
             </div>
           </dl>
 
-          <ul className="privacy-strip" aria-label="What the public can and cannot see">
-            <li>Amounts · encrypted</li>
-            <li>Balances · encrypted</li>
-            <li>Daily caps · encrypted</li>
-            <li>Phone numbers · not on-chain</li>
-            <li>Event metadata · public</li>
+          <ul className="privacy-strip" aria-label="Computed privacy verification from observed chain data">
+            {computePrivacyBadges(snapshot.events).map((badge) => (
+              <li key={badge.id} data-verified={badge.verified ? "true" : "false"}>
+                {badge.label}
+              </li>
+            ))}
           </ul>
 
           <div className="feed-head">
@@ -464,12 +498,22 @@ export function Observer() {
                     <summary>
                       <span className="event-type">{event.name}</span>
                       <span className="event-summary-meta mono">
-                        #{event.blockNumber} · {event.timestamp !== null ? formatBlockTime(event.timestamp) : "time unavailable"}
+                        {event.txStatus} · #{event.blockNumber} ·{" "}
+                        {event.timestamp !== null ? formatBlockTime(event.timestamp) : "time unavailable"}
                       </span>
                       <span className="event-summary-tx mono">{shortenHex(event.txHash, 12, 8)}</span>
                     </summary>
                     <div className="event-detail">
                       <dl>
+                        <div>
+                          <dt>On-chain status</dt>
+                          <dd className="mono">
+                            {event.txStatus}
+                            {event.name === "Transferred"
+                              ? " (silent 0-transfers on over-cap / low balance also return SUCCESS)"
+                              : ""}
+                          </dd>
+                        </div>
                         <div>
                           <dt>Transaction</dt>
                           <dd>

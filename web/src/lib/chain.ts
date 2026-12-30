@@ -63,3 +63,70 @@ export function stringifyArg(value: unknown): string {
   if (typeof value === "boolean") return value ? "true" : "false";
   return String(value);
 }
+
+export interface PrivacyBadge {
+  id: "phone" | "amount" | "balance";
+  label: string;
+  verified: boolean;
+}
+
+const BYTES32_RE = /^0x[0-9a-fA-F]{64}$/;
+const PHONE_LEAK_RE = /\+?[1-9]\d{9,14}/;
+
+/**
+ * Computes privacy badges from actual observed on-chain events and ciphertext handles
+ * rather than rendering static marketing claims.
+ */
+export function computePrivacyBadges(
+  events: Array<{
+    name: string;
+    args: Array<{ name: string; value: string }>;
+    handles: Array<{ fn: "balanceOf" | "dailyCapOf"; handle: string | null }>;
+  }>
+): PrivacyBadge[] {
+  if (events.length === 0) {
+    return [
+      { id: "phone", label: "Phone Number: awaiting events", verified: false },
+      { id: "amount", label: "Amount: awaiting events", verified: false },
+      { id: "balance", label: "Balance: awaiting events", verified: false },
+    ];
+  }
+
+  const hashArgs = events.flatMap((e) =>
+    e.args.filter((a) => a.name === "phoneHash" || a.name === "fromHash" || a.name === "toHash")
+  );
+  const phoneHidden =
+    hashArgs.length > 0 &&
+    hashArgs.every((a) => BYTES32_RE.test(a.value)) &&
+    events.every((e) => e.args.every((a) => !PHONE_LEAK_RE.test(a.value)));
+
+  const valueEvents = events.filter((e) => e.name === "Transferred" || e.name === "Deposited");
+  const amountEncrypted =
+    valueEvents.length === 0 ||
+    valueEvents.every((e) => e.args.every((a) => !/amount|value/i.test(a.name)));
+
+  const balanceHandles = events.flatMap((e) =>
+    e.handles.filter((h) => h.fn === "balanceOf")
+  );
+  const balanceEncrypted =
+    balanceHandles.length > 0 &&
+    balanceHandles.every((h) => h.handle !== null && BYTES32_RE.test(h.handle));
+
+  return [
+    {
+      id: "phone",
+      label: phoneHidden ? "Phone Number: HIDDEN (verified)" : "Phone Number: UNVERIFIED",
+      verified: phoneHidden,
+    },
+    {
+      id: "amount",
+      label: amountEncrypted ? "Amount: ENCRYPTED (verified)" : "Amount: UNVERIFIED",
+      verified: amountEncrypted,
+    },
+    {
+      id: "balance",
+      label: balanceEncrypted ? "Balance: ENCRYPTED (verified)" : "Balance: HANDLE PENDING",
+      verified: balanceEncrypted,
+    },
+  ];
+}
