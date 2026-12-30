@@ -8,3 +8,6 @@ typechain-types/
 coverage/
 fhevmTemp/
 *.log
+
+data/
+web/dist/
