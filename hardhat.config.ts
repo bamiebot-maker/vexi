@@ -6,7 +6,9 @@ import "@nomicfoundation/hardhat-verify";
 
 // @fhevm/hardhat-plugin@0.4.2 only registers on local/Sepolia/Mainnet networks;
 // skip loading it when deploying or verifying on BSC Testnet (Chain ID 97).
-if (!process.argv.includes("bscTestnet")) {
+const isBscTestnet =
+  process.env.HARDHAT_NETWORK === "bscTestnet" || process.argv.includes("bscTestnet");
+if (!isBscTestnet) {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   require("@fhevm/hardhat-plugin");
 }
@@ -41,9 +43,7 @@ const config: HardhatUserConfig = {
     },
   },
   etherscan: {
-    apiKey: {
-      bscTestnet: process.env.BSCSCAN_API_KEY || "",
-    },
+    apiKey: process.env.BSCSCAN_API_KEY || "",
   },
 };
 
