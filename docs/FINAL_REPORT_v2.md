@@ -29,8 +29,13 @@
 ---
 
 ## 2. Deployed Addresses & Live Testnet Status
-- **BSC Testnet (`chainId: 97`):** **Pending `tBNB` faucet funding** for dedicated deployer wallet `0x5E110b5B8a2f4ae0490755Ba95054A2c6c23208b` (verified `0.0 tBNB` on `https://bsc-testnet-dataseed.bnbchain.org` on 2026-12-28).
-- **Local FHEVM Mock Proof:** Executed cleanly via `npm run demo:e2e` against real `VexiVault.sol` bytecode, real Express webhooks, and real `TxQueueWorker`.
+- **BSC Testnet (`chainId: 97`):** **LIVE** at [`0x8B5C9CA475C5b25C5E4e7152D2C48D611b043394`](https://testnet.bscscan.com/address/0x8B5C9CA475C5b25C5E4e7152D2C48D611b043394) (deploy tx: [`0x6ad3de24cbaf58430c4c11dde2f2de1a43dd4412b47c8e1dd7b3e2c60b08bf31`](https://testnet.bscscan.com/tx/0x6ad3de24cbaf58430c4c11dde2f2de1a43dd4412b47c8e1dd7b3e2c60b08bf31)).
+- **Live Zama FHEVM Proof Transactions (`scripts/liveBscProof.ts`):**
+  1. Deposit `100 cUSDT`: [`0x0f85bab14bd4f6d181dd8b15cb0fdf4fcd7e57023bf0033df8527cd3c3e96085`](https://testnet.bscscan.com/tx/0x0f85bab14bd4f6d181dd8b15cb0fdf4fcd7e57023bf0033df8527cd3c3e96085)
+  2. Transfer `25 cUSDT`: [`0x8fd28c417f0a10a9f333637a4f5fb904fcfed220c077a81a247749cce95bce49`](https://testnet.bscscan.com/tx/0x8fd28c417f0a10a9f333637a4f5fb904fcfed220c077a81a247749cce95bce49)
+  3. Set Daily Cap `50 cUSDT`: [`0x9a0cbbf92b599caff155f19c6465a66adf6e0f111003892b5577b4ea2f7e171d`](https://testnet.bscscan.com/tx/0x9a0cbbf92b599caff155f19c6465a66adf6e0f111003892b5577b4ea2f7e171d)
+  4. Over-Cap Silent Zero-Transfer (`status=1`): [`0x57b6d80ec7bd56c6fb74189f0c550ff01eb8b6c86dfddf20e988e7f0fd8d564a`](https://testnet.bscscan.com/tx/0x57b6d80ec7bd56c6fb74189f0c550ff01eb8b6c86dfddf20e988e7f0fd8d564a)
+  5. Vault `LOCK` (`frozen=true`): [`0x243ea5168e5df673326046726d875e1b7a17e0d3cd7ad6fd77ae289f81e36e38`](https://testnet.bscscan.com/tx/0x243ea5168e5df673326046726d875e1b7a17e0d3cd7ad6fd77ae289f81e36e38)
 
 ---
 

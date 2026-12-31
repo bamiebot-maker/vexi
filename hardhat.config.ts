@@ -3,7 +3,13 @@ import { HardhatUserConfig } from "hardhat/config";
 import "@nomicfoundation/hardhat-ethers";
 import "@nomicfoundation/hardhat-chai-matchers";
 import "@nomicfoundation/hardhat-verify";
-import "@fhevm/hardhat-plugin";
+
+// @fhevm/hardhat-plugin@0.4.2 only registers on local/Sepolia/Mainnet networks;
+// skip loading it when deploying or verifying on BSC Testnet (Chain ID 97).
+if (!process.argv.includes("bscTestnet")) {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  require("@fhevm/hardhat-plugin");
+}
 
 dotenv.config();
 

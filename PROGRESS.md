@@ -102,6 +102,18 @@
 - [x] **Documentation & Submission Package (`README.md`, `docs/SUBMISSION.md`, `docs/FINAL_REPORT_v2.md`):** Spec-vs-reality audited README with Mermaid architecture & honest privacy/trust table, complete HackQuest submission text + 2:30 video script + Judge Q&A sheet, consolidated findings across all audits, and Phase 4 Dual-Screen Live Demo UI brief.
 - [x] **Final Verification & Release Tag (`v1.0.0-backend`):** `npm run demo:e2e`, `npm run lint` (`0` errors), `npm test` (**52/52 passing**), `npm audit --omit=dev` (`0` prod vulnerabilities), repo sweep (`0` leftovers/secrets).
 
-## Next Step (User Action / Phase 4 UI)
-1. Fund `0x5E110b5B8a2f4ae0490755Ba95054A2c6c23208b` with `~0.05 tBNB`, run `npm run deploy:bscTestnet` + `npm run verify:bscTestnet`, and re-run `npm run demo:e2e` for live BscScan tx hashes.
-2. Start Phase 4 UI in one message using Section 6 of `docs/FINAL_REPORT_v2.md`.
+## Live BSC Testnet Deployment & Zama FHEVM On-Chain Proof (Completed 2026-12-31)
+- [x] **Deployed `VexiVault.sol` to BNB Smart Chain Testnet (Chain ID 97):**
+  - **Contract Address:** [`0x8B5C9CA475C5b25C5E4e7152D2C48D611b043394`](https://testnet.bscscan.com/address/0x8B5C9CA475C5b25C5E4e7152D2C48D611b043394) (`deployments/bscTestnet.json`)
+  - **Deploy Tx:** [`0x6ad3de24cbaf58430c4c11dde2f2de1a43dd4412b47c8e1dd7b3e2c60b08bf31`](https://testnet.bscscan.com/tx/0x6ad3de24cbaf58430c4c11dde2f2de1a43dd4412b47c8e1dd7b3e2c60b08bf31)
+- [x] **Live Zama FHEVM Transactions Verified on BSC Testnet (`scripts/liveBscProof.ts`):**
+  1. **Deposit `100 cUSDT` (Ada):** [`0x0f85bab14bd4f6d181dd8b15cb0fdf4fcd7e57023bf0033df8527cd3c3e96085`](https://testnet.bscscan.com/tx/0x0f85bab14bd4f6d181dd8b15cb0fdf4fcd7e57023bf0033df8527cd3c3e96085)
+  2. **Confidential Transfer `25 cUSDT` (Ada -> Mama, pre-creation):** [`0x8fd28c417f0a10a9f333637a4f5fb904fcfed220c077a81a247749cce95bce49`](https://testnet.bscscan.com/tx/0x8fd28c417f0a10a9f333637a4f5fb904fcfed220c077a81a247749cce95bce49)
+  3. **Set Encrypted Daily Cap `50 cUSDT/day`:** [`0x9a0cbbf92b599caff155f19c6465a66adf6e0f111003892b5577b4ea2f7e171d`](https://testnet.bscscan.com/tx/0x9a0cbbf92b599caff155f19c6465a66adf6e0f111003892b5577b4ea2f7e171d)
+  4. **Over-Cap Silent Zero-Transfer `40 cUSDT` (`status=1`, 0 moved):** [`0x57b6d80ec7bd56c6fb74189f0c550ff01eb8b6c86dfddf20e988e7f0fd8d564a`](https://testnet.bscscan.com/tx/0x57b6d80ec7bd56c6fb74189f0c550ff01eb8b6c86dfddf20e988e7f0fd8d564a)
+  5. **Vault `LOCK` Kill-Switch (`frozen=true`):** [`0x243ea5168e5df673326046726d875e1b7a17e0d3cd7ad6fd77ae289f81e36e38`](https://testnet.bscscan.com/tx/0x243ea5168e5df673326046726d875e1b7a17e0d3cd7ad6fd77ae289f81e36e38)
+  - **Observed on-chain `balanceOf` handles:** `0x86d59a3a45111772551a5cca415d08335e95f74d4bff00000000000000610500` (Ada) and `0x78a1650900286216e9bff43f1d925452f0be56ab4eff00000000000000610500` (Mama) — zero plaintext phones, amounts, or balances visible on BscScan.
+
+## Next Step (User Action / Phase 4 Hosting)
+1. Optional: Add `BSCSCAN_API_KEY` to `.env` and run `npm run verify:bscTestnet`.
+2. Deploy backend (`Dockerfile` + Neon Postgres) and `web/` (Vercel) pointed at `0x8B5C9CA475C5b25C5E4e7152D2C48D611b043394`, then complete Issues `#4` & `#5`.

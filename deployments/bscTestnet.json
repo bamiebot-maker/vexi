@@ -1,0 +1,9 @@
+{
+  "network": "bscTestnet",
+  "chainId": 97,
+  "address": "0x8B5C9CA475C5b25C5E4e7152D2C48D611b043394",
+  "owner": "0x5E110b5B8a2f4ae0490755Ba95054A2c6c23208b",
+  "operator": "0x5E110b5B8a2f4ae0490755Ba95054A2c6c23208b",
+  "txHash": "0x6ad3de24cbaf58430c4c11dde2f2de1a43dd4412b47c8e1dd7b3e2c60b08bf31",
+  "deployedAt": "2026-12-31T22:22:37.896Z"
+}

@@ -65,6 +65,16 @@ curl -fsS http://127.0.0.1:4300/api/health
 curl -fsS http://127.0.0.1:4300/api/ready
 ```
 
+### Live BSC Testnet Deployment (Chain ID 97 · Zama FHEVM)
+- **VexiVault Contract:** [`0x8B5C9CA475C5b25C5E4e7152D2C48D611b043394`](https://testnet.bscscan.com/address/0x8B5C9CA475C5b25C5E4e7152D2C48D611b043394)
+- **Verified On-Chain Proof Transactions (Zero Plaintext Phones / Amounts / Balances):**
+  - Deploy: [`0x6ad3de24...b08bf31`](https://testnet.bscscan.com/tx/0x6ad3de24cbaf58430c4c11dde2f2de1a43dd4412b47c8e1dd7b3e2c60b08bf31)
+  - Encrypted Deposit (`100 cUSDT`): [`0x0f85bab1...3e96085`](https://testnet.bscscan.com/tx/0x0f85bab14bd4f6d181dd8b15cb0fdf4fcd7e57023bf0033df8527cd3c3e96085)
+  - Confidential Transfer (`25 cUSDT`, pre-creation): [`0x8fd28c41...95bce49`](https://testnet.bscscan.com/tx/0x8fd28c417f0a10a9f333637a4f5fb904fcfed220c077a81a247749cce95bce49)
+  - Encrypted Daily Cap (`50 cUSDT/day`): [`0x9a0cbbf9...f7e171d`](https://testnet.bscscan.com/tx/0x9a0cbbf92b599caff155f19c6465a66adf6e0f111003892b5577b4ea2f7e171d)
+  - Over-Cap Silent Zero-Transfer (`status=1`, 0 moved): [`0x57b6d80e...d8d564a`](https://testnet.bscscan.com/tx/0x57b6d80ec7bd56c6fb74189f0c550ff01eb8b6c86dfddf20e988e7f0fd8d564a)
+  - Vault `LOCK` Kill-Switch (`frozen=true`): [`0x243ea516...1e36e38`](https://testnet.bscscan.com/tx/0x243ea5168e5df673326046726d875e1b7a17e0d3cd7ad6fd77ae289f81e36e38)
+
 ### Deploy & Verify on BSC Testnet (Chain ID 97)
 ```bash
 # Ensure deployer wallet in .env has >= 0.005 tBNB
