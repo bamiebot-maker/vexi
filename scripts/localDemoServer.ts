@@ -165,19 +165,19 @@ describe("VEXI local demo harness", function () {
     });
 
     const envPath = path.resolve(__dirname, "../web/.env.local");
-    fs.writeFileSync(
-      envPath,
-      [
-        "VITE_CHAIN_MODE=local",
-        `VITE_RPC_URL=http://127.0.0.1:${RPC_PORT}`,
-        `VITE_VAULT_ADDRESS=${vaultAddress}`,
-        "VITE_DEPLOYMENT_BLOCK=0",
-        `VEXI_BACKEND_URL=http://127.0.0.1:${API_PORT}`,
-        `VEXI_WEBHOOK_SECRET=${WEBHOOK_SECRET}`,
-        "",
-      ].join("\n"),
-      "utf8"
-    );
+    const envContent = [
+      "VITE_CHAIN_MODE=local",
+      `VITE_RPC_URL=http://127.0.0.1:${RPC_PORT}`,
+      `VITE_VAULT_ADDRESS=${vaultAddress}`,
+      "VITE_DEPLOYMENT_BLOCK=0",
+      `VEXI_BACKEND_URL=http://127.0.0.1:${API_PORT}`,
+      `VEXI_WEBHOOK_SECRET=${WEBHOOK_SECRET}`,
+      "",
+    ].join("\n");
+    // Avoid rewriting an unchanged file so a running Vite dev server does not restart during tests.
+    if (!fs.existsSync(envPath) || fs.readFileSync(envPath, "utf8") !== envContent) {
+      fs.writeFileSync(envPath, envContent, "utf8");
+    }
 
     console.log("\n=== VEXI local demo is running ===");
     console.log(`Backend API : http://127.0.0.1:${API_PORT}`);

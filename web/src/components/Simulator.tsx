@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { api, describeApiError } from "../lib/api";
 import { formatClockTime } from "../lib/format";
 import {
@@ -55,6 +55,13 @@ interface SmsMessage {
   time: string;
 }
 
+interface GuidedSmsEventDetail {
+  personaId: PersonaId;
+  outgoing: string;
+  reply: string;
+  masked: boolean;
+}
+
 interface UssdState {
   stage: "idle" | "active" | "closed";
   dialed: string;
@@ -103,6 +110,36 @@ export function Simulator() {
       threadRef.current.scrollTop = threadRef.current.scrollHeight;
     }
   }, [messages.length, smsLoading, tab, personaId]);
+
+  useEffect(() => {
+    const onGuidedSms = (event: Event) => {
+      const detail = (event as CustomEvent<GuidedSmsEventDetail>).detail;
+      if (!detail || !PERSONAS.some((item) => item.id === detail.personaId)) return;
+      const forPersona = detail.personaId;
+      personaRef.current = forPersona;
+      setPersonaId(forPersona);
+      setTab("sms");
+      sessionIdRef.current = null;
+      setUssd(emptyUssd());
+      setSmsInput("");
+      const time = formatClockTime(Date.now());
+      setThreads((prev) => ({
+        ...prev,
+        [forPersona]: [
+          ...(prev[forPersona] ?? []),
+          {
+            id: crypto.randomUUID(),
+            kind: "user",
+            text: detail.masked ? maskInput(detail.outgoing) : detail.outgoing,
+            time,
+          },
+          { id: crypto.randomUUID(), kind: "vexi", text: detail.reply, time },
+        ],
+      }));
+    };
+    window.addEventListener("vexi:simulator-sms", onGuidedSms);
+    return () => window.removeEventListener("vexi:simulator-sms", onGuidedSms);
+  }, []);
 
   const switchPersona = (id: PersonaId) => {
     if (id === personaId) return;
@@ -298,6 +335,14 @@ export function Simulator() {
     setSmsInput((prev) => (prev.length >= 300 ? prev : prev + char));
   };
 
+  const handleTabKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    const next: Tab = tab === "ussd" ? "sms" : "ussd";
+    setTab(next);
+    document.getElementById(next === "ussd" ? "sim-tab-ussd" : "sim-tab-sms")?.focus();
+  };
+
   const handleKeyRef = useRef<(id: string) => void>(() => {});
   handleKeyRef.current = (id: string) => {
     if (tab === "ussd") handleUssdKey(id);
@@ -332,7 +377,6 @@ export function Simulator() {
   }, []);
 
   const showMaskedUssd = awaitingPin && ussd.input.length > 0;
-  const showMaskedSms = smsAwaitingPin && /^\d+$/.test(smsInput);
   const queuedNotice =
     ussd.stage === "closed" && ussd.lines.some((line) => line.startsWith("Processing "));
 
@@ -402,13 +446,32 @@ export function Simulator() {
         </div>
       )}
       <div className="scr-compose">
-        <span className="scr-compose-label">VEXI</span>
-        <span className="scr-compose-text">
-          {showMaskedSms ? maskInput(smsInput) : smsInput}
-          <span className="scr-cursor" aria-hidden="true">
-            ▌
-          </span>
-        </span>
+        <label className="scr-compose-label" htmlFor="sms-compose-input">
+          SMS<span className="sr-only"> message</span>
+        </label>
+        <input
+          id="sms-compose-input"
+          className="scr-compose-input"
+          type={smsAwaitingPin ? "password" : "text"}
+          value={smsInput}
+          placeholder="Type message"
+          autoComplete="off"
+          autoCapitalize="characters"
+          spellCheck={false}
+          inputMode={smsAwaitingPin ? "numeric" : "text"}
+          maxLength={smsAwaitingPin ? 4 : 300}
+          disabled={smsLoading}
+          onChange={(event) => {
+            const value = smsAwaitingPin ? event.target.value.replace(/\D/g, "").slice(0, 4) : event.target.value.slice(0, 300);
+            setSmsInput(value);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              void sendSms();
+            }
+          }}
+        />
       </div>
     </div>
   );
@@ -439,10 +502,12 @@ export function Simulator() {
           <p className="persona-role">{persona.role}</p>
         </div>
 
-        <div className="sim-tabs" role="tablist" aria-label="Phone channel">
+        <div className="sim-tabs" role="tablist" aria-label="Phone channel" onKeyDown={handleTabKeyDown}>
           <button
             type="button"
             role="tab"
+            id="sim-tab-ussd"
+            aria-controls="sim-phone-panel"
             aria-selected={tab === "ussd"}
             className={tab === "ussd" ? "is-active" : ""}
             onClick={() => setTab("ussd")}
@@ -452,6 +517,8 @@ export function Simulator() {
           <button
             type="button"
             role="tab"
+            id="sim-tab-sms"
+            aria-controls="sim-phone-panel"
             aria-selected={tab === "sms"}
             className={tab === "sms" ? "is-active" : ""}
             onClick={() => setTab("sms")}
@@ -461,7 +528,12 @@ export function Simulator() {
         </div>
       </div>
 
-      <div className="sim-phone-area">
+      <div
+        className="sim-phone-area"
+        id="sim-phone-panel"
+        role="tabpanel"
+        aria-labelledby={tab === "ussd" ? "sim-tab-ussd" : "sim-tab-sms"}
+      >
         <Phone onKeyPress={(id) => handleKeyRef.current(id)} label={`${persona.name} feature phone simulator`}>
           {tab === "ussd" ? ussdScreen : smsScreen}
         </Phone>
@@ -481,9 +553,9 @@ export function Simulator() {
           </>
         ) : (
           <>
-            <p>
-              Type a plain SMS command and press enter or call. Reply to the PIN challenge with your 4-digit PIN.
-              PIN digits are masked on screen.
+            <p id="sms-compose-hint">
+              Type a plain SMS command in the message field or with the keypad, then press enter or call. Reply to the
+              PIN challenge with your 4-digit PIN. PIN digits are masked on screen.
             </p>
             <div className="chip-row" aria-label="Example SMS commands">
               {SMS_CHIPS.map((chip) => (

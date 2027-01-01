@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { GuidedScenario } from "../components/GuidedScenario";
 import { Observer } from "../components/Observer";
 import { Simulator } from "../components/Simulator";
 import { SiteHeader } from "../components/SiteHeader";
@@ -168,6 +169,8 @@ export function DemoPage() {
               observer never copies simulator state.
             </p>
           </div>
+
+          <GuidedScenario />
 
           <div className="demo-grid">
             <section className="sim-pane" aria-labelledby="sim-title">

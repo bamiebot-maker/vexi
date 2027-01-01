@@ -34,14 +34,28 @@ Copy `.env.example` to `.env.local` and change values for your environment.
 observer pane to read. The observer shows "Contract not deployed yet" when
 `VITE_VAULT_ADDRESS` is empty.
 
-`VEXI_BACKEND_URL` and `VEXI_WEBHOOK_SECRET` are read only by the Vite proxy
-and are never put into browser code. For production, use a server-side proxy
-that injects `x-vexi-webhook-secret`.
+`VEXI_BACKEND_URL` and `VEXI_WEBHOOK_SECRET` are read only by the Vite proxy,
+the Vercel Edge proxy (`api/[...path].ts`) and server-side tests. Never expose
+them with a `VITE_` prefix. In Vercel, set both as server-side environment
+variables; the proxy allowlists the five `/api` endpoints, injects
+`x-vexi-webhook-secret` for protected calls, preserves USSD form encoding and
+SMS JSON encoding, caps request bodies at 16 KiB, applies a 15 s timeout and
+never logs request bodies or secrets.
+
+See the **Frontend** section in the repository root `README.md` for the guided
+SIM-swap assumptions, local vs BSC Testnet differences and abuse/rate-limiting
+notes.
 
 ## Checks
 
 ```bash
+npm run lint
 npm run typecheck
 npm test
+npm run test:e2e
 npm run build
 ```
+
+Playwright uses installed Google Chrome by default. To use Playwright's
+bundled Chromium, run `npx playwright install chromium` and set
+`PLAYWRIGHT_CHANNEL=chromium`.

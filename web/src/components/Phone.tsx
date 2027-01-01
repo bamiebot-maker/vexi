@@ -124,7 +124,7 @@ export function Phone({ children, onKeyPress, activeKey, tilt = false, className
           </button>
         </div>
 
-        <div className="phone-keyboard">
+        <div className="phone-keyboard" role="group" aria-label="Phone keypad">
           {KEY_ROWS.map((row, rowIndex) => (
             <div className="key-row" key={rowIndex}>
               {row.map((key) => (
