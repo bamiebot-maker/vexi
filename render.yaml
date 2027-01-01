@@ -1,0 +1,33 @@
+services:
+  - type: web
+    name: vexi-api
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: BSC_TESTNET_RPC_URL
+        value: https://bsc-testnet-dataseed.bnbchain.org
+      - key: VEXI_VAULT_ADDRESS
+        value: 0x8B5C9CA475C5b25C5E4e7152D2C48D611b043394
+      - key: VEXI_KEEPALIVE_INTERVAL_MS
+        value: "600000"
+      - key: VEXI_PHONE_PEPPER
+        sync: false
+      - key: VEXI_WEBHOOK_SECRET
+        sync: false
+      - key: BSC_TESTNET_PRIVATE_KEY
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: AT_USERNAME
+        sync: false
+      - key: AT_API_KEY
+        sync: false
+      - key: AT_SENDER_ID
+        sync: false

@@ -29,6 +29,14 @@ export const VexiEnvSchema = z
     AI_MODEL: z.string().trim().min(1).default("gpt-4o-mini"),
     TX_QUEUE_POLL_MS: z.coerce.number().int().min(50).max(60_000).default(500),
     TX_STUCK_TIMEOUT_MS: z.coerce.number().int().min(1000).max(600_000).default(30_000),
+    RENDER_EXTERNAL_URL: z.string().trim().optional().default(""),
+    VEXI_KEEPALIVE_URL: z.string().trim().optional().default(""),
+    VEXI_KEEPALIVE_INTERVAL_MS: z.coerce
+      .number()
+      .int()
+      .min(10_000)
+      .max(840_000)
+      .default(600_000),
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV === "production" && !env.VEXI_WEBHOOK_SECRET) {

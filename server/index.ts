@@ -8,6 +8,7 @@ import { AfricasTalkingSmsNotifier } from "./smsNotifier";
 import { TxQueueWorker } from "./txQueue";
 import { VexiVaultService } from "./vaultService";
 import { createVexiApp } from "./app";
+import { startKeepalive } from "./keepalive";
 
 dotenv.config();
 
@@ -63,11 +64,18 @@ const server = app.listen(config.PORT, config.HOST, () => {
   });
 });
 
+const keepalive = startKeepalive({
+  baseUrl: config.VEXI_KEEPALIVE_URL || config.RENDER_EXTERNAL_URL,
+  intervalMs: config.VEXI_KEEPALIVE_INTERVAL_MS,
+  logger,
+});
+
 async function shutdown(signal: string): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
   logger.info("shutdown_started", { signal });
 
+  keepalive?.stop();
   await new Promise<void>((resolve) => {
     server.close(() => resolve());
   });
