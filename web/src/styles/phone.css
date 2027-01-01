@@ -432,11 +432,23 @@
   color: #5f5c55;
 }
 
-.scr-compose-text {
+.scr-compose-input {
   flex: 1 1 auto;
   min-width: 0;
+  width: 100%;
+  padding: 0.15em 0.25em;
+  border: 0;
+  border-radius: 0.15em;
+  background: transparent;
+  font: inherit;
   font-weight: 600;
-  overflow-wrap: anywhere;
+  color: inherit;
+  outline-offset: 1px;
+}
+
+.scr-compose-input::placeholder {
+  color: #6b6861;
+  font-weight: 500;
 }
 
 /* Navigation cluster */
